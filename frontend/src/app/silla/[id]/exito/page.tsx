@@ -205,6 +205,7 @@ export default function Exito({
           segundos={timer}
           totalSegundos={total}
           fase={sesion ? sesion.fase : faseSilla}
+          hrefOtroTurno={`/silla/${id}?nuevo=1`}
           nota={
             sesion && sesion.segundosCompensados > 0
               ? `Hubo ${sesion.cortes === 1 ? "un corte de luz" : `${sesion.cortes} cortes de luz`}: te devolvimos ${formatearDevuelto(sesion.segundosCompensados)}`
@@ -281,7 +282,7 @@ export default function Exito({
         </p>
       )}
 
-      {enTurno && (
+      {enTurno && !(enCurso || (activaSinSesion && !salidaSinSesion)) && (
         <Link
           href={`/silla/${id}?nuevo=1`}
           className="mt-8 text-sm text-tinta-muted underline underline-offset-4"

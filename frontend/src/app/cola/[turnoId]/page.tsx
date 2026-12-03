@@ -51,6 +51,14 @@ export default function EstadoTurno({
     ? `/silla/${turno.sillaAsignada.id}`
     : hrefReintento;
 
+  // Mismo criterio que el bloque <SesionEnCurso>, que ya trae su botón.
+  const mostrandoSesion =
+    turno?.estado === "EN_USO" &&
+    !turno.interrumpida &&
+    turno.sesionEstado !== "ESPERANDO_ENERGIA" &&
+    turno.fase !== "PAUSA" &&
+    turno.fase !== "RETORNO";
+
   async function confirmar() {
     setConfirmando(true);
     setErrorConfirmar(null);
@@ -211,12 +219,13 @@ export default function EstadoTurno({
           segundos={segundosSesion}
           totalSegundos={turno.duracionMin * 60}
           fase={turno.fase}
+          hrefOtroTurno={`${hrefSillon}?nuevo=1`}
         />
       )}
 
       {(turno.estado === "EN_COLA" ||
         turno.estado === "ASIGNADO" ||
-        turno.estado === "EN_USO") && (
+        (turno.estado === "EN_USO" && !mostrandoSesion)) && (
         <Link
           href={`${hrefSillon}?nuevo=1`}
           className="mt-8 text-sm text-tinta-muted underline underline-offset-4"

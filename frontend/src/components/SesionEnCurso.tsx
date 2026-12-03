@@ -1,3 +1,4 @@
+import Link from "next/link";
 import type { FaseTurno } from "@/lib/tipos";
 import { formatearTimer } from "@/hooks/useEstadoSilla";
 import { AvisoFaseSilla } from "./AvisoFaseSilla";
@@ -15,6 +16,7 @@ export function SesionEnCurso({
   totalSegundos,
   fase,
   nota,
+  hrefOtroTurno,
 }: {
   sillaNombre: string | null | undefined;
   segundos: number | null;
@@ -22,6 +24,8 @@ export function SesionEnCurso({
   fase: FaseTurno | null | undefined;
   /** Línea chica bajo la tarjeta (ej. tiempo devuelto por cortes). */
   nota?: string;
+  /** Si viene, muestra el botón para reservar otro turno (acompañante). */
+  hrefOtroTurno?: string;
 }) {
   return (
     <>
@@ -40,6 +44,14 @@ export function SesionEnCurso({
         )}
       </div>
       {nota && <p className="mt-3 text-xs text-tinta-muted">{nota}</p>}
+      {hrefOtroTurno && (
+        <Link
+          href={hrefOtroTurno}
+          className="mt-4 block w-full rounded-xl border border-brand-strong py-3.5 text-center text-[15px] font-medium text-brand-strong transition hover:bg-brand-soft"
+        >
+          ¿Venís acompañado? Reservar otro turno
+        </Link>
+      )}
       <AvisoFaseSilla fase={fase} />
     </>
   );
