@@ -12,7 +12,8 @@ import type { EstadoSesionPublico, EstadoTurnoPublico } from "./tipos";
 
 export type ReservaGuardada =
   | { tipo: "sesion"; id: string; sillaId: string }
-  | { tipo: "turno"; id: string };
+  /** `sillaId`: sillón desde cuyo QR se anotó (para volver ahí; no es el asignado). */
+  | { tipo: "turno"; id: string; sillaId?: string };
 
 export interface ReservaViva {
   tipo: "sesion" | "turno";
@@ -33,7 +34,7 @@ function esGuardada(v: unknown): v is ReservaGuardada {
   if (typeof v !== "object" || v === null) return false;
   const r = v as Record<string, unknown>;
   if (typeof r.id !== "string" || !r.id) return false;
-  if (r.tipo === "turno") return true;
+  if (r.tipo === "turno") return r.sillaId === undefined || typeof r.sillaId === "string";
   return r.tipo === "sesion" && typeof r.sillaId === "string" && r.sillaId.length > 0;
 }
 
@@ -62,8 +63,28 @@ export function agregarReserva(
   lista: ReservaGuardada[],
   nueva: ReservaGuardada,
 ): ReservaGuardada[] {
-  const sinRepetida = lista.filter((r) => !(r.tipo === nueva.tipo && r.id === nueva.id));
-  return [...sinRepetida, nueva].slice(-MAX_RESERVAS_GUARDADAS);
+  const previa = lista.find((r) => r.tipo === nueva.tipo && r.id === nueva.id);
+  const sinRepetida = lista.filter((r) => r !== previa);
+  // Volver a anotar un turno sin sillón de origen no debe borrar el que ya tenía.
+  const final: ReservaGuardada =
+    nueva.tipo === "turno" && nueva.sillaId === undefined && previa?.tipo === "turno" && previa.sillaId
+      ? { ...nueva, sillaId: previa.sillaId }
+      : nueva;
+  return [...sinRepetida, final].slice(-MAX_RESERVAS_GUARDADAS);
+}
+
+/**
+ * Sillón al que volver para pagar otro turno: el desde el que se anotó este
+ * turno; si no se sabe, el de la sesión más reciente de este teléfono.
+ */
+export function sillaDeOrigen(lista: ReservaGuardada[], turnoId: string): string | null {
+  const turno = lista.find((r) => r.tipo === "turno" && r.id === turnoId);
+  if (turno?.tipo === "turno" && turno.sillaId) return turno.sillaId;
+  for (let i = lista.length - 1; i >= 0; i--) {
+    const r = lista[i];
+    if (r.tipo === "sesion") return r.sillaId;
+  }
+  return null;
 }
 
 export function quitarReserva(

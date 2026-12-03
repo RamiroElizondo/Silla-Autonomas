@@ -7,7 +7,7 @@ import { AvisoFaseSilla } from "@/components/AvisoFaseSilla";
 import { SesionEnCurso } from "@/components/SesionEnCurso";
 import { TarjetaCredito } from "@/components/TarjetaCredito";
 import { confirmarTurno } from "@/lib/api";
-import { olvidarTurno, recordarTurno } from "@/lib/sesionActiva";
+import { olvidarTurno, recordarTurno, sillaOrigenDeTurno } from "@/lib/sesionActiva";
 import { formatearTimer } from "@/hooks/useEstadoSilla";
 import { useEstadoTurno } from "@/hooks/useEstadoTurno";
 
@@ -41,7 +41,8 @@ export default function EstadoTurno({
 
   const [hrefReintento, setHrefReintento] = useState("/");
   useEffect(() => {
-    const sillaOrigen = sessionStorage.getItem(`sillaOrigen:${turnoId}`);
+    const sillaOrigen =
+      sessionStorage.getItem(`sillaOrigen:${turnoId}`) ?? sillaOrigenDeTurno(turnoId);
     if (sillaOrigen) setHrefReintento(`/silla/${sillaOrigen}`);
   }, [turnoId]);
 

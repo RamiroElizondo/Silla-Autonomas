@@ -6,6 +6,7 @@ import {
   evaluarTurno,
   parsearGuardadas,
   quitarReserva,
+  sillaDeOrigen,
   type Evaluacion,
   type ReservaGuardada,
   type ReservaViva,
@@ -72,8 +73,13 @@ export function olvidarSesionActiva(sesionId: string): void {
   olvidar("sesion", sesionId);
 }
 
-export function recordarTurno(turnoId: string): void {
-  guardar({ tipo: "turno", id: turnoId });
+export function recordarTurno(turnoId: string, sillaOrigenId?: string): void {
+  guardar({ tipo: "turno", id: turnoId, sillaId: sillaOrigenId });
+}
+
+/** Sillón al que volver a "reservar otro turno" desde la vista de un turno. */
+export function sillaOrigenDeTurno(turnoId: string): string | null {
+  return sillaDeOrigen(leer(), turnoId);
 }
 
 export function olvidarTurno(turnoId: string): void {

@@ -130,7 +130,7 @@ export default function LandingSilla({
     setErrorCola(null);
     try {
       const { turnoId, initPoint } = await unirseCola(turnstileToken, opcion, id);
-      recordarTurno(turnoId);
+      recordarTurno(turnoId, id);
       // Recordamos desde qué silla (QR) arrancó, para que si se arrepiente en
       // Mercado Pago el "Volver a empezar" lo traiga de vuelta acá.
       sessionStorage.setItem(`sillaOrigen:${turnoId}`, id);

@@ -3,6 +3,7 @@ import {
   MAX_RESERVAS_GUARDADAS,
   agregarReserva,
   clasificarParaSilla,
+  sillaDeOrigen,
   evaluarSesion,
   evaluarTurno,
   parsearGuardadas,
@@ -162,5 +163,32 @@ describe("clasificarParaSilla", () => {
     const enB = viva({ id: "2", sillaId: "b", conSillon: true });
     const enCola = viva({ tipo: "turno", id: "t" });
     expect(clasificarParaSilla([enA, enB, enCola], "b")).toEqual({ redirigir: enB, otras: [enA, enCola] });
+  });
+});
+
+describe("sillón de origen de un turno", () => {
+  it("guarda y recupera el sillón desde el que se anotó", () => {
+    const lista = agregarReserva([], { tipo: "turno", id: "t1", sillaId: "a" });
+    expect(sillaDeOrigen(lista, "t1")).toBe("a");
+  });
+
+  it("volver a anotar el turno sin sillón no pierde el origen", () => {
+    let lista = agregarReserva([], { tipo: "turno", id: "t1", sillaId: "a" });
+    lista = agregarReserva(lista, turno("t1"));
+    expect(lista).toEqual([{ tipo: "turno", id: "t1", sillaId: "a" }]);
+  });
+
+  it("sin origen propio, usa el sillón de la sesión más reciente", () => {
+    const lista = [sesion("s1", "a"), sesion("s2", "b"), turno("t1")];
+    expect(sillaDeOrigen(lista, "t1")).toBe("b");
+  });
+
+  it("sin nada que sirva devuelve null", () => {
+    expect(sillaDeOrigen([turno("t1")], "t1")).toBeNull();
+  });
+
+  it("parsea turnos con y sin sillaId", () => {
+    const crudo = JSON.stringify([{ tipo: "turno", id: "t1", sillaId: "a" }, turno("t2"), { tipo: "turno", id: "t3", sillaId: 5 }]);
+    expect(parsearGuardadas(crudo)).toEqual([{ tipo: "turno", id: "t1", sillaId: "a" }, turno("t2")]);
   });
 });
