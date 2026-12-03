@@ -1,6 +1,7 @@
 "use client";
 
 import { use, useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { EstadoBadge } from "@/components/EstadoBadge";
 import { FormCodigoCredito } from "@/components/FormCodigoCredito";
@@ -9,7 +10,8 @@ import { TurnstileWidget } from "@/components/TurnstileWidget";
 import { formatearTimer, useEstadoSilla } from "@/hooks/useEstadoSilla";
 import { iniciarCheckout, obtenerResumenCola, unirseCola } from "@/lib/api";
 import { debeSondearAhora } from "@/lib/polling";
-import { recordarSesionActiva, rutaSesionActiva } from "@/lib/sesionActiva";
+import type { ReservaViva } from "@/lib/reservas";
+import { recordarSesionActiva, recordarTurno, reservasParaSilla } from "@/lib/sesionActiva";
 import type { ColaResumen, NumeroOpcion } from "@/lib/tipos";
 
 const TURNSTILE_REQUERIDO = Boolean(process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY);
@@ -22,6 +24,9 @@ export default function LandingSilla({
   const { id } = use(params);
   const router = useRouter();
   const [chequeandoTurno, setChequeandoTurno] = useState(true);
+  // Otras reservas de este mismo teléfono (otro sillón, o la cola): se ofrecen
+  // como atajo, pero no impiden pagar este sillón (pareja, grupo).
+  const [otrasReservas, setOtrasReservas] = useState<ReservaViva[]>([]);
   const { estado, segundosParaLiberar, error } = useEstadoSilla(id, 5000);
   const [pagando, setPagando] = useState(false);
   const [errorPago, setErrorPago] = useState<string | null>(null);
@@ -33,27 +38,27 @@ export default function LandingSilla({
   // sillón (la 2), que llega con el estado.
   const [opcionElegida, setOpcionElegida] = useState<NumeroOpcion | null>(null);
 
-  // Si ya tenés un turno en curso (pagaste y estás esperando/confirmando),
-  // te mandamos directo ahí en vez de mostrar esta vista genérica — pasa
-  // seguido que la gente vuelve a escanear el QR de cualquier silla para
-  // "ver cómo va" en vez de guardar el link de su turno.
-  // Lo mismo con un pago directo: si tiene una sesión andando, va a su vista.
+  // Si ya tenés un turno en curso EN ESTE sillón (pagaste y estás esperando o
+  // confirmando), te mandamos directo ahí en vez de mostrar esta vista
+  // genérica — pasa seguido que la gente vuelve a escanear el QR para "ver
+  // cómo va". Si lo que tenés es en otro sillón o en la cola, no te sacamos
+  // de acá: podés pagar este también (una pareja con un solo teléfono) y
+  // ves tus otros turnos como atajos.
   useEffect(() => {
     let vigente = true;
-    const turnoPendiente = sessionStorage.getItem("turnoPendiente");
-    if (turnoPendiente) {
-      router.replace(`/cola/${turnoPendiente}`);
-      return;
-    }
-    rutaSesionActiva().then((ruta) => {
+    reservasParaSilla(id).then(({ redirigir, otras }) => {
       if (!vigente) return;
-      if (ruta) router.replace(ruta);
-      else setChequeandoTurno(false);
+      if (redirigir) {
+        router.replace(redirigir.ruta);
+        return;
+      }
+      setOtrasReservas(otras);
+      setChequeandoTurno(false);
     });
     return () => {
       vigente = false;
     };
-  }, [router]);
+  }, [id, router]);
 
   const ocupada = estado && estado.estado !== "LIBRE" && estado.estado !== "FUERA_DE_SERVICIO";
   // Sin energía la silla figura libre en la base pero no puede encender. No
@@ -122,7 +127,7 @@ export default function LandingSilla({
     setErrorCola(null);
     try {
       const { turnoId, initPoint } = await unirseCola(turnstileToken, opcion, id);
-      sessionStorage.setItem(`turnoPendiente`, turnoId);
+      recordarTurno(turnoId);
       // Recordamos desde qué silla (QR) arrancó, para que si se arrepiente en
       // Mercado Pago el "Volver a empezar" lo traiga de vuelta acá.
       sessionStorage.setItem(`sillaOrigen:${turnoId}`, id);
@@ -172,6 +177,25 @@ export default function LandingSilla({
           sinEnergia={sinEnergia}
         />
       </div>
+
+      {otrasReservas.length > 0 && (
+        <div className="mt-5 rounded-xl border border-borde bg-panal px-4 py-3.5 text-sm">
+          <p className="text-tinta-muted">
+            {otrasReservas.length === 1
+              ? "Ya tenés un turno en curso"
+              : `Ya tenés ${otrasReservas.length} turnos en curso`}
+          </p>
+          <ul className="mt-1.5 space-y-1">
+            {otrasReservas.map((r) => (
+              <li key={`${r.tipo}:${r.id}`}>
+                <Link href={r.ruta} className="underline underline-offset-4">
+                  {r.etiqueta}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {sinEnergia && (
         <div className="mt-6 rounded-2xl border border-arena bg-panal p-6 text-center">

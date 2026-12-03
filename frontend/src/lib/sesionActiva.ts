@@ -1,72 +1,121 @@
-import { obtenerEstadoSesion } from "./api";
-import type { EstadoSesion } from "./tipos";
+import { obtenerEstadoSesion, obtenerEstadoTurno } from "./api";
+import {
+  agregarReserva,
+  clasificarParaSilla,
+  evaluarSesion,
+  evaluarTurno,
+  parsearGuardadas,
+  quitarReserva,
+  type Evaluacion,
+  type ReservaGuardada,
+  type ReservaViva,
+} from "./reservas";
 
 /**
- * Recuerda la sesión de pago directo del cliente para que, si vuelve a la
- * landing de cualquier sillón (botón atrás, o escaneando de nuevo un QR),
- * lo mandemos a la vista de su turno en vez de a la pantalla de pago.
+ * Recuerda las reservas del cliente (pago directo y turnos de cola) para que,
+ * si vuelve a la landing de un sillón (botón atrás, o escaneando de nuevo un
+ * QR), lo mandemos a su turno en vez de a la pantalla de pago — pero solo si
+ * la reserva es de ESE sillón: un mismo teléfono puede pagar varios (una
+ * pareja), así que se guarda una lista. La lógica está en `reservas.ts`.
  *
  * Va en localStorage y no en sessionStorage: al escanear el QR el teléfono
  * suele abrir una pestaña nueva, y Mercado Pago a veces devuelve a otra
  * pestaña o al navegador de su app. localStorage se comparte entre pestañas
  * del mismo navegador (no entre navegadores distintos: eso no se puede).
  */
-const CLAVE = "sesionActiva";
+const CLAVE = "reservasActivas";
+// Claves de versiones anteriores: se migran al leer.
+const CLAVE_VIEJA_SESION = "sesionActiva";
+const CLAVE_VIEJA_TURNO = "turnoPendiente"; // sessionStorage
 
-/** Estados en los que el cliente todavía está usando (o por usar) el sillón. */
-const EN_CURSO: EstadoSesion[] = [
-  "ESPERANDO_CONFIRMACION",
-  "ESPERANDO_ENERGIA",
-  "ACTIVA",
-  "SALIDA",
-];
-
-type Guardada = { sillaId: string; sesionId: string };
-
-function leer(): Guardada | null {
+function leer(): ReservaGuardada[] {
+  let lista: ReservaGuardada[] = [];
   try {
-    const crudo = localStorage.getItem(CLAVE);
-    if (!crudo) return null;
-    const v = JSON.parse(crudo);
-    return typeof v?.sillaId === "string" && typeof v?.sesionId === "string" ? v : null;
-  } catch {
-    return null;
-  }
-}
-
-export function recordarSesionActiva(sillaId: string, sesionId: string): void {
-  try {
-    localStorage.setItem(CLAVE, JSON.stringify({ sillaId, sesionId }));
+    lista = parsearGuardadas(localStorage.getItem(CLAVE));
+    const vieja = localStorage.getItem(CLAVE_VIEJA_SESION);
+    if (vieja) {
+      for (const r of parsearGuardadas(vieja)) lista = agregarReserva(lista, r);
+      localStorage.removeItem(CLAVE_VIEJA_SESION);
+    }
+    const turnoViejo = sessionStorage.getItem(CLAVE_VIEJA_TURNO);
+    if (turnoViejo) {
+      lista = agregarReserva(lista, { tipo: "turno", id: turnoViejo });
+      sessionStorage.removeItem(CLAVE_VIEJA_TURNO);
+    }
   } catch {
     // sin storage (modo privado estricto): se pierde solo la redirección
   }
+  return lista;
 }
 
-export function olvidarSesionActiva(sesionId: string): void {
+function escribir(lista: ReservaGuardada[]): void {
   try {
-    if (leer()?.sesionId === sesionId) localStorage.removeItem(CLAVE);
+    localStorage.setItem(CLAVE, JSON.stringify(lista));
   } catch {
     // idem
   }
 }
 
+function guardar(r: ReservaGuardada): void {
+  escribir(agregarReserva(leer(), r));
+}
+
+function olvidar(tipo: ReservaGuardada["tipo"], id: string): void {
+  escribir(quitarReserva(leer(), tipo, id));
+}
+
+export function recordarSesionActiva(sillaId: string, sesionId: string): void {
+  guardar({ tipo: "sesion", id: sesionId, sillaId });
+}
+
+export function olvidarSesionActiva(sesionId: string): void {
+  olvidar("sesion", sesionId);
+}
+
+export function recordarTurno(turnoId: string): void {
+  guardar({ tipo: "turno", id: turnoId });
+}
+
+export function olvidarTurno(turnoId: string): void {
+  olvidar("turno", turnoId);
+}
+
+async function evaluar(r: ReservaGuardada): Promise<Evaluacion> {
+  return r.tipo === "sesion"
+    ? evaluarSesion(r, await obtenerEstadoSesion(r.id))
+    : evaluarTurno(r, await obtenerEstadoTurno(r.id));
+}
+
 /**
- * Ruta a la vista del turno en curso, o null si no hay ninguno. Se consulta
- * al backend: lo guardado puede ser viejo, y solo se redirige si la sesión
- * sigue andando. Ante cualquier error, null (mejor mostrar la landing).
+ * Reservas que el cliente todavía tiene en pie, consultadas al backend: lo
+ * guardado puede ser viejo. Las terminadas se olvidan; ante un error de red
+ * una reserva se omite pero se conserva (mejor mostrar la landing).
  */
-export async function rutaSesionActiva(): Promise<string | null> {
-  const g = leer();
-  if (!g) return null;
+export async function reservasVivas(): Promise<ReservaViva[]> {
+  const guardadas = leer();
+  if (guardadas.length === 0) return [];
+  const resultados = await Promise.allSettled(guardadas.map(evaluar));
+  const vivas: ReservaViva[] = [];
+  let lista = guardadas;
+  resultados.forEach((res, i) => {
+    if (res.status !== "fulfilled") return;
+    if (res.value.olvidar) lista = quitarReserva(lista, guardadas[i].tipo, guardadas[i].id);
+    else if (res.value.viva) vivas.push(res.value.viva);
+  });
+  if (lista.length !== guardadas.length) escribir(lista);
+  return vivas;
+}
+
+/**
+ * Para la landing del sillón `sillaId`: la reserva a la que hay que mandarlo
+ * (si ya tiene una en este sillón) y las demás, para mostrarlas como atajos.
+ */
+export async function reservasParaSilla(
+  sillaId: string,
+): Promise<{ redirigir: ReservaViva | null; otras: ReservaViva[] }> {
   try {
-    const sesion = await obtenerEstadoSesion(g.sesionId);
-    if (EN_CURSO.includes(sesion.estado)) {
-      return `/silla/${g.sillaId}/exito?sesion=${encodeURIComponent(g.sesionId)}`;
-    }
-    // Pendiente de pago: la dejamos guardada (puede volver de Mercado Pago).
-    if (sesion.estado !== "PENDIENTE") olvidarSesionActiva(g.sesionId);
-    return null;
+    return clasificarParaSilla(await reservasVivas(), sillaId);
   } catch {
-    return null;
+    return { redirigir: null, otras: [] };
   }
 }

@@ -3,6 +3,7 @@
 import { use, useEffect, useState } from "react";
 import Link from "next/link";
 import { cancelarTurno } from "@/lib/api";
+import { olvidarTurno } from "@/lib/sesionActiva";
 
 export default function Fracaso({
   params,
@@ -18,11 +19,9 @@ export default function Fracaso({
   useEffect(() => {
     const sillaOrigen = sessionStorage.getItem(`sillaOrigen:${turnoId}`);
     if (sillaOrigen) setHrefReintento(`/silla/${sillaOrigen}`);
-    // El turno ya está cancelado: si quedara como "pendiente", /silla/[id]
-    // lo redirigiría de vuelta a /cola/... en vez de mostrar la silla.
-    if (sessionStorage.getItem("turnoPendiente") === turnoId) {
-      sessionStorage.removeItem("turnoPendiente");
-    }
+    // El turno ya está cancelado: lo olvidamos para que no figure como
+    // "turno en curso" en la landing de los sillones.
+    olvidarTurno(turnoId);
   }, [turnoId]);
 
   useEffect(() => {

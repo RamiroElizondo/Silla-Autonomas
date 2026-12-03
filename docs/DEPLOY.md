@@ -148,7 +148,7 @@ Generar secretos (uno distinto por ambiente): `openssl rand -hex 32`.
 | `MP_WEBHOOK_SECRET` | clave secreta del webhook de esa app de Mercado Pago |
 | `SHELLY_SERVER` / `SHELLY_AUTH_KEY` | ver advertencia abajo |
 | `TURNSTILE_SECRET_KEY` | secret key del widget del ambiente |
-| `MAX_PENDIENTES_POR_IP` | `3` |
+| `MAX_PENDIENTES_POR_IP` | `6` |
 | `CORS_ORIGINS` | opcional, ej. `https://relaja.com.ar` |
 | `APAGAR_RELES_HUERFANOS` | prod: sin definir · beta: `false` si comparte cuenta Shelly con prod |
 

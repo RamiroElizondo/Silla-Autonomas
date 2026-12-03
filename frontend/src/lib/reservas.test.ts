@@ -1,0 +1,166 @@
+import { describe, expect, it } from "vitest";
+import {
+  MAX_RESERVAS_GUARDADAS,
+  agregarReserva,
+  clasificarParaSilla,
+  evaluarSesion,
+  evaluarTurno,
+  parsearGuardadas,
+  quitarReserva,
+  type ReservaGuardada,
+  type ReservaViva,
+} from "./reservas";
+
+const sesion = (id: string, sillaId: string): ReservaGuardada => ({ tipo: "sesion", id, sillaId });
+const turno = (id: string): ReservaGuardada => ({ tipo: "turno", id });
+
+describe("parsearGuardadas", () => {
+  it("devuelve [] sin dato o con JSON roto", () => {
+    expect(parsearGuardadas(null)).toEqual([]);
+    expect(parsearGuardadas("{no es json")).toEqual([]);
+  });
+
+  it("lee una lista y descarta entradas inválidas", () => {
+    const crudo = JSON.stringify([sesion("s1", "a"), { tipo: "turno" }, { tipo: "sesion", id: "x" }, turno("t1"), 7]);
+    expect(parsearGuardadas(crudo)).toEqual([sesion("s1", "a"), turno("t1")]);
+  });
+
+  it("migra el formato viejo de una sola sesión", () => {
+    expect(parsearGuardadas(JSON.stringify({ sillaId: "a", sesionId: "s1" }))).toEqual([sesion("s1", "a")]);
+  });
+
+  it("ignora objetos que no son ni lista ni formato viejo", () => {
+    expect(parsearGuardadas(JSON.stringify({ foo: 1 }))).toEqual([]);
+    expect(parsearGuardadas("null")).toEqual([]);
+  });
+});
+
+describe("agregarReserva / quitarReserva", () => {
+  it("permite varias sesiones a la vez (la pareja con un teléfono)", () => {
+    const lista = agregarReserva(agregarReserva([], sesion("s1", "a")), sesion("s2", "b"));
+    expect(lista).toEqual([sesion("s1", "a"), sesion("s2", "b")]);
+  });
+
+  it("no duplica: volver a agregar la misma la mueve al final", () => {
+    const lista = agregarReserva([sesion("s1", "a"), turno("t1")], sesion("s1", "a"));
+    expect(lista).toEqual([turno("t1"), sesion("s1", "a")]);
+  });
+
+  it("una sesión y un turno con el mismo id son cosas distintas", () => {
+    expect(agregarReserva([sesion("x", "a")], turno("x"))).toHaveLength(2);
+  });
+
+  it("conserva solo las últimas MAX_RESERVAS_GUARDADAS", () => {
+    let lista: ReservaGuardada[] = [];
+    for (let i = 0; i < MAX_RESERVAS_GUARDADAS + 3; i++) lista = agregarReserva(lista, turno(`t${i}`));
+    expect(lista).toHaveLength(MAX_RESERVAS_GUARDADAS);
+    expect(lista[0]).toEqual(turno("t3"));
+  });
+
+  it("quitar saca solo la reserva indicada", () => {
+    const lista = [sesion("s1", "a"), sesion("s2", "b"), turno("s1")];
+    expect(quitarReserva(lista, "sesion", "s1")).toEqual([sesion("s2", "b"), turno("s1")]);
+  });
+});
+
+describe("evaluarSesion", () => {
+  const g = { tipo: "sesion" as const, id: "s1", sillaId: "a" };
+
+  it.each(["ESPERANDO_CONFIRMACION", "ESPERANDO_ENERGIA", "ACTIVA", "SALIDA"] as const)(
+    "%s: sigue viva, ligada a su sillón",
+    (estado) => {
+      const r = evaluarSesion(g, { estado, sillaNombre: "Sillón 1" });
+      expect(r.olvidar).toBe(false);
+      expect(r.viva).toMatchObject({
+        tipo: "sesion",
+        sillaId: "a",
+        conSillon: true,
+        etiqueta: "Tu turno en Sillón 1",
+        ruta: "/silla/a/exito?sesion=s1",
+      });
+    },
+  );
+
+  it("PENDIENTE: no se muestra pero se conserva (puede volver de Mercado Pago)", () => {
+    expect(evaluarSesion(g, { estado: "PENDIENTE", sillaNombre: "S" })).toEqual({ viva: null, olvidar: false });
+  });
+
+  it.each(["COMPLETADA", "CANCELADA"] as const)("%s: se olvida", (estado) => {
+    expect(evaluarSesion(g, { estado, sillaNombre: "S" })).toEqual({ viva: null, olvidar: true });
+  });
+});
+
+describe("evaluarTurno", () => {
+  const g = { tipo: "turno" as const, id: "t1" };
+
+  it("EN_COLA: viva pero sin sillón, con su código", () => {
+    const r = evaluarTurno(g, { estado: "EN_COLA", codigo: "A12", sillaAsignada: null });
+    expect(r.viva).toMatchObject({
+      sillaId: null,
+      conSillon: false,
+      ruta: "/cola/t1",
+      etiqueta: "Tu turno en la cola (A12)",
+    });
+  });
+
+  it("EN_COLA sin código: etiqueta genérica", () => {
+    const r = evaluarTurno(g, { estado: "EN_COLA", codigo: null, sillaAsignada: null });
+    expect(r.viva?.etiqueta).toBe("Tu turno en la cola");
+  });
+
+  it.each(["ASIGNADO", "EN_USO"] as const)("%s: ligado al sillón asignado", (estado) => {
+    const r = evaluarTurno(g, { estado, codigo: "A1", sillaAsignada: { id: "b", nombre: "Sillón 2" } });
+    expect(r.viva).toMatchObject({ sillaId: "b", conSillon: true, etiqueta: "Tu turno en Sillón 2" });
+  });
+
+  it("ESPERANDO_PAGO: no se muestra pero se conserva", () => {
+    expect(evaluarTurno(g, { estado: "ESPERANDO_PAGO", codigo: null, sillaAsignada: null })).toEqual({
+      viva: null,
+      olvidar: false,
+    });
+  });
+
+  it.each(["COMPLETADA", "CANCELADA"] as const)("%s: se olvida", (estado) => {
+    expect(evaluarTurno(g, { estado, codigo: null, sillaAsignada: null })).toEqual({ viva: null, olvidar: true });
+  });
+});
+
+describe("clasificarParaSilla", () => {
+  const viva = (p: Partial<ReservaViva>): ReservaViva => ({
+    tipo: "sesion",
+    id: "x",
+    ruta: "/r",
+    etiqueta: "e",
+    sillaId: null,
+    conSillon: false,
+    ...p,
+  });
+
+  it("sin reservas: nada que hacer", () => {
+    expect(clasificarParaSilla([], "a")).toEqual({ redirigir: null, otras: [] });
+  });
+
+  it("redirige solo si la reserva es de ESTE sillón", () => {
+    const enA = viva({ id: "1", sillaId: "a", conSillon: true });
+    expect(clasificarParaSilla([enA], "a")).toEqual({ redirigir: enA, otras: [] });
+  });
+
+  it("pareja: pagó el sillón A, al abrir el B no lo redirige y ofrece el atajo", () => {
+    const enA = viva({ id: "1", sillaId: "a", conSillon: true });
+    const r = clasificarParaSilla([enA], "b");
+    expect(r.redirigir).toBeNull();
+    expect(r.otras).toEqual([enA]);
+  });
+
+  it("un turno en cola no redirige en ningún sillón: se ofrece como atajo", () => {
+    const enCola = viva({ tipo: "turno", id: "t", conSillon: false });
+    expect(clasificarParaSilla([enCola], "a")).toEqual({ redirigir: null, otras: [enCola] });
+  });
+
+  it("con varias reservas, redirige a la del sillón y deja las demás como atajos", () => {
+    const enA = viva({ id: "1", sillaId: "a", conSillon: true });
+    const enB = viva({ id: "2", sillaId: "b", conSillon: true });
+    const enCola = viva({ tipo: "turno", id: "t" });
+    expect(clasificarParaSilla([enA, enB, enCola], "b")).toEqual({ redirigir: enB, otras: [enA, enCola] });
+  });
+});

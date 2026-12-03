@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { ApiError, canjearCredito } from "@/lib/api";
+import { recordarTurno } from "@/lib/sesionActiva";
 import type { CreditoPublico } from "@/lib/tipos";
 
 /**
@@ -30,7 +31,7 @@ export function TarjetaCredito({
     setError(null);
     try {
       const { turnoId } = await canjearCredito(credito.codigo);
-      sessionStorage.setItem("turnoPendiente", turnoId);
+      recordarTurno(turnoId);
       router.push(`/cola/${turnoId}`);
     } catch (e) {
       if (e instanceof ApiError && e.status === 429) {

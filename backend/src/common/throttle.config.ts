@@ -53,10 +53,10 @@ export const LIMITE_CANJEAR: LimiteThrottle = { ttl: 60_000, limit: 5 };
  * sesiones/turnos en estado PENDIENTE/ESPERANDO_PAGO se toleran desde el
  * mismo `ip_hash` antes de responder 429. Configurable por env porque es el
  * número más sensible al contexto real del local (cuántas sillas hay);
- * default bajo pero no en 1, porque el WiFi es compartido.
+ * default 6: sin ser ilimitado, deja que una pareja o un grupo chico pague varios sillones desde el mismo teléfono o WiFi.
  */
 export const MAX_PENDIENTES_POR_IP = Number(
-  process.env.MAX_PENDIENTES_POR_IP ?? 3,
+  process.env.MAX_PENDIENTES_POR_IP ?? 6,
 );
 
 /** Bloqueo de canjes de vales tras fallos repetidos (Hallazgo ALTO 3). */

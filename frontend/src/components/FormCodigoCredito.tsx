@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { ApiError, canjearCredito } from "@/lib/api";
+import { recordarTurno } from "@/lib/sesionActiva";
 
 /** Caracteres del cuerpo del código (lo que va después de "LUZ-"). */
 const LARGO_CUERPO = 8;
@@ -45,7 +46,7 @@ export function FormCodigoCredito() {
     setError(null);
     try {
       const { turnoId } = await canjearCredito(`LUZ-${formatearCuerpo(cuerpo)}`);
-      sessionStorage.setItem("turnoPendiente", turnoId);
+      recordarTurno(turnoId);
       router.push(`/cola/${turnoId}`);
     } catch (err) {
       if (err instanceof ApiError && err.status === 429) {

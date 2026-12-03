@@ -7,6 +7,7 @@ import { AvisoFaseSilla } from "@/components/AvisoFaseSilla";
 import { SesionEnCurso } from "@/components/SesionEnCurso";
 import { TarjetaCredito } from "@/components/TarjetaCredito";
 import { confirmarTurno } from "@/lib/api";
+import { olvidarTurno, recordarTurno } from "@/lib/sesionActiva";
 import { formatearTimer } from "@/hooks/useEstadoSilla";
 import { useEstadoTurno } from "@/hooks/useEstadoTurno";
 
@@ -28,14 +29,15 @@ export default function EstadoTurno({
   const [confirmando, setConfirmando] = useState(false);
   const [errorConfirmar, setErrorConfirmar] = useState<string | null>(null);
 
-  // Una vez que el turno termina (para bien o para mal), dejamos de mandar
-  // a este cliente para acá cuando vuelva a escanear cualquier QR.
+  // Mientras el turno sigue en pie lo recordamos (Mercado Pago puede devolver
+  // en otra pestaña); una vez que termina, lo olvidamos para que no figure
+  // como "turno en curso" cuando el cliente vuelva a escanear un QR.
+  const estadoTurno = turno?.estado;
   useEffect(() => {
-    if (turno?.estado === "COMPLETADA" || turno?.estado === "CANCELADA") {
-      const guardado = sessionStorage.getItem("turnoPendiente");
-      if (guardado === turnoId) sessionStorage.removeItem("turnoPendiente");
-    }
-  }, [turno?.estado, turnoId]);
+    if (!estadoTurno) return;
+    if (estadoTurno === "COMPLETADA" || estadoTurno === "CANCELADA") olvidarTurno(turnoId);
+    else if (estadoTurno !== "ESPERANDO_PAGO") recordarTurno(turnoId);
+  }, [estadoTurno, turnoId]);
 
   const [hrefReintento, setHrefReintento] = useState("/");
   useEffect(() => {

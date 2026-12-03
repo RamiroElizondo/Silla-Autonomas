@@ -1,0 +1,154 @@
+import type { EstadoSesionPublico, EstadoTurnoPublico } from "./tipos";
+
+/**
+ * Lógica pura (sin storage ni red) de las reservas que recuerda un teléfono.
+ *
+ * Un mismo teléfono puede pagar más de un sillón (una pareja, un grupo): por
+ * eso se guarda una lista y no una sola sesión. La regla al escanear el QR de
+ * un sillón es: si ESE sillón es el que tengo reservado, voy a mi turno; si
+ * tengo reservas para otros sillones o en la cola, las veo como atajos pero
+ * puedo pagar este igual.
+ */
+
+export type ReservaGuardada =
+  | { tipo: "sesion"; id: string; sillaId: string }
+  | { tipo: "turno"; id: string };
+
+export interface ReservaViva {
+  tipo: "sesion" | "turno";
+  id: string;
+  /** Ruta de la vista de seguimiento de esta reserva. */
+  ruta: string;
+  etiqueta: string;
+  /** Sillón en el que se va a sentar / está sentado, o null si todavía no tiene. */
+  sillaId: string | null;
+  /** Ya tiene un sillón concreto (sesión directa, o turno asignado / en uso). */
+  conSillon: boolean;
+}
+
+/** Tope de reservas recordadas: evita que el storage crezca sin límite. */
+export const MAX_RESERVAS_GUARDADAS = 10;
+
+function esGuardada(v: unknown): v is ReservaGuardada {
+  if (typeof v !== "object" || v === null) return false;
+  const r = v as Record<string, unknown>;
+  if (typeof r.id !== "string" || !r.id) return false;
+  if (r.tipo === "turno") return true;
+  return r.tipo === "sesion" && typeof r.sillaId === "string" && r.sillaId.length > 0;
+}
+
+/**
+ * Lee lo guardado. Acepta también el formato anterior (un único objeto
+ * `{ sillaId, sesionId }`) para no perder la sesión de quien ya tenía la
+ * página abierta al desplegar este cambio.
+ */
+export function parsearGuardadas(crudo: string | null): ReservaGuardada[] {
+  if (!crudo) return [];
+  let v: unknown;
+  try {
+    v = JSON.parse(crudo);
+  } catch {
+    return [];
+  }
+  if (Array.isArray(v)) return v.filter(esGuardada).slice(-MAX_RESERVAS_GUARDADAS);
+  const viejo = v as { sillaId?: unknown; sesionId?: unknown } | null;
+  if (typeof viejo?.sillaId === "string" && typeof viejo?.sesionId === "string") {
+    return [{ tipo: "sesion", id: viejo.sesionId, sillaId: viejo.sillaId }];
+  }
+  return [];
+}
+
+export function agregarReserva(
+  lista: ReservaGuardada[],
+  nueva: ReservaGuardada,
+): ReservaGuardada[] {
+  const sinRepetida = lista.filter((r) => !(r.tipo === nueva.tipo && r.id === nueva.id));
+  return [...sinRepetida, nueva].slice(-MAX_RESERVAS_GUARDADAS);
+}
+
+export function quitarReserva(
+  lista: ReservaGuardada[],
+  tipo: ReservaGuardada["tipo"],
+  id: string,
+): ReservaGuardada[] {
+  return lista.filter((r) => !(r.tipo === tipo && r.id === id));
+}
+
+export interface Evaluacion {
+  /** La reserva sigue en pie y hay que mostrarla; null si no corresponde. */
+  viva: ReservaViva | null;
+  /** Ya terminó: hay que dejar de recordarla. */
+  olvidar: boolean;
+}
+
+/** Estados en los que el cliente todavía está usando (o por usar) el sillón. */
+const SESION_EN_CURSO = ["ESPERANDO_CONFIRMACION", "ESPERANDO_ENERGIA", "ACTIVA", "SALIDA"];
+
+export function evaluarSesion(
+  guardada: Extract<ReservaGuardada, { tipo: "sesion" }>,
+  sesion: Pick<EstadoSesionPublico, "estado" | "sillaNombre">,
+): Evaluacion {
+  if (SESION_EN_CURSO.includes(sesion.estado)) {
+    return {
+      olvidar: false,
+      viva: {
+        tipo: "sesion",
+        id: guardada.id,
+        ruta: `/silla/${guardada.sillaId}/exito?sesion=${encodeURIComponent(guardada.id)}`,
+        etiqueta: `Tu turno en ${sesion.sillaNombre}`,
+        sillaId: guardada.sillaId,
+        conSillon: true,
+      },
+    };
+  }
+  // Pendiente de pago: se deja guardada (puede volver de Mercado Pago).
+  return { viva: null, olvidar: sesion.estado !== "PENDIENTE" };
+}
+
+export function evaluarTurno(
+  guardada: Extract<ReservaGuardada, { tipo: "turno" }>,
+  turno: Pick<EstadoTurnoPublico, "estado" | "codigo" | "sillaAsignada">,
+): Evaluacion {
+  const ruta = `/cola/${guardada.id}`;
+  if (turno.estado === "EN_COLA") {
+    return {
+      olvidar: false,
+      viva: {
+        tipo: "turno",
+        id: guardada.id,
+        ruta,
+        etiqueta: turno.codigo ? `Tu turno en la cola (${turno.codigo})` : "Tu turno en la cola",
+        sillaId: null,
+        conSillon: false,
+      },
+    };
+  }
+  if (turno.estado === "ASIGNADO" || turno.estado === "EN_USO") {
+    return {
+      olvidar: false,
+      viva: {
+        tipo: "turno",
+        id: guardada.id,
+        ruta,
+        etiqueta: `Tu turno en ${turno.sillaAsignada?.nombre ?? "tu sillón"}`,
+        sillaId: turno.sillaAsignada?.id ?? null,
+        conSillon: true,
+      },
+    };
+  }
+  // ESPERANDO_PAGO: se deja guardado (puede volver de Mercado Pago).
+  return { viva: null, olvidar: turno.estado !== "ESPERANDO_PAGO" };
+}
+
+/**
+ * Al abrir el sillón `sillaId`: `redirigir` es la reserva que ya tiene en
+ * ESE sillón (hay que llevarlo a su turno); `otras` son el resto, que se
+ * muestran como atajos sin impedir que pague este sillón.
+ */
+export function clasificarParaSilla(
+  vivas: ReservaViva[],
+  sillaId: string,
+): { redirigir: ReservaViva | null; otras: ReservaViva[] } {
+  const redirigir = vivas.find((v) => v.conSillon && v.sillaId === sillaId) ?? null;
+  return { redirigir, otras: vivas.filter((v) => v !== redirigir) };
+}
