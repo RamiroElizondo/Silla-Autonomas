@@ -6,7 +6,7 @@ import { AvisoCorte } from "@/components/AvisoCorte";
 import { AvisoFaseSilla } from "@/components/AvisoFaseSilla";
 import { SesionEnCurso } from "@/components/SesionEnCurso";
 import { TarjetaCredito } from "@/components/TarjetaCredito";
-import { confirmarTurno } from "@/lib/api";
+import { confirmarTurno, obtenerEstadoSillas } from "@/lib/api";
 import { olvidarTurno, recordarTurno, sillaOrigenDeTurno } from "@/lib/sesionActiva";
 import { formatearTimer } from "@/hooks/useEstadoSilla";
 import { useEstadoTurno } from "@/hooks/useEstadoTurno";
@@ -43,7 +43,22 @@ export default function EstadoTurno({
   useEffect(() => {
     const sillaOrigen =
       sessionStorage.getItem(`sillaOrigen:${turnoId}`) ?? sillaOrigenDeTurno(turnoId);
-    if (sillaOrigen) setHrefReintento(`/silla/${sillaOrigen}`);
+    if (sillaOrigen) {
+      setHrefReintento(`/silla/${sillaOrigen}`);
+      return;
+    }
+    // Turno anotado sin sillón de origen conocido (otra pestaña, storage
+    // limpio, vale): cualquier sillón sirve para pagar otro turno, así que
+    // tomamos uno del local en vez de mandar a la home, que no tiene qué pagar.
+    let vigente = true;
+    obtenerEstadoSillas()
+      .then((sillas) => {
+        if (vigente && sillas[0]) setHrefReintento(`/silla/${sillas[0].id}`);
+      })
+      .catch(() => {});
+    return () => {
+      vigente = false;
+    };
   }, [turnoId]);
 
   // Al terminar, el link vuelve al sillón que usó (donde puede pagar otro
