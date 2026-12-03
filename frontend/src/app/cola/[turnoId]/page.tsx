@@ -214,6 +214,17 @@ export default function EstadoTurno({
         />
       )}
 
+      {(turno.estado === "EN_COLA" ||
+        turno.estado === "ASIGNADO" ||
+        turno.estado === "EN_USO") && (
+        <Link
+          href={`${hrefSillon}?nuevo=1`}
+          className="mt-8 text-sm text-tinta-muted underline underline-offset-4"
+        >
+          ¿Venís acompañado? Reservar otro turno
+        </Link>
+      )}
+
       {turno.estado === "COMPLETADA" && (
         <>
           <p className="mt-6 text-sm text-tinta-suave">

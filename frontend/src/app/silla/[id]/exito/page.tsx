@@ -281,6 +281,15 @@ export default function Exito({
         </p>
       )}
 
+      {enTurno && (
+        <Link
+          href={`/silla/${id}?nuevo=1`}
+          className="mt-8 text-sm text-tinta-muted underline underline-offset-4"
+        >
+          ¿Venís acompañado? Reservar otro turno
+        </Link>
+      )}
+
       {mostrarVolver && (
         <Link
           href={`/silla/${id}`}

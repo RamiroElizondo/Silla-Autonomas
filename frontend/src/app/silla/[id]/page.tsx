@@ -43,16 +43,19 @@ export default function LandingSilla({
   // genérica — pasa seguido que la gente vuelve a escanear el QR para "ver
   // cómo va". Si lo que tenés es en otro sillón o en la cola, no te sacamos
   // de acá: podés pagar este también (una pareja con un solo teléfono) y
-  // ves tus otros turnos como atajos.
+  // ves tus otros turnos como atajos. Con ?nuevo=1 no redirige nunca.
   useEffect(() => {
     let vigente = true;
+    // "Reservar otro turno" (para un acompañante) llega con ?nuevo=1: se
+    // quiere ver la pantalla de pago aunque ya haya una reserva en este sillón.
+    const quiereOtro = new URLSearchParams(window.location.search).get("nuevo") === "1";
     reservasParaSilla(id).then(({ redirigir, otras }) => {
       if (!vigente) return;
-      if (redirigir) {
+      if (redirigir && !quiereOtro) {
         router.replace(redirigir.ruta);
         return;
       }
-      setOtrasReservas(otras);
+      setOtrasReservas(redirigir ? [redirigir, ...otras] : otras);
       setChequeandoTurno(false);
     });
     return () => {
