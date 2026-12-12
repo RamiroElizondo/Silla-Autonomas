@@ -4,10 +4,12 @@ import type {
   CheckoutRespuesta,
   ColaResumen,
   CrearSillaPayload,
+  CreditoAdmin,
   CreditosRespuesta,
   EstadoPublico,
   EstadoSesionPublico,
   EstadoTurnoPublico,
+  FiltroOperaciones,
   NumeroOpcion,
   HistorialRespuesta,
   PagoRevision,
@@ -209,8 +211,12 @@ export function obtenerMetricas() {
   return request<MetricasAdmin>("/admin/metricas");
 }
 
-export function obtenerHistorial(take = 50, skip = 0) {
-  return request<HistorialRespuesta>(`/admin/sesiones?take=${take}&skip=${skip}`);
+export function obtenerHistorial(take = 50, skip = 0, filtros: FiltroOperaciones = {}) {
+  const q = new URLSearchParams({ take: String(take), skip: String(skip) });
+  for (const [clave, valor] of Object.entries(filtros)) {
+    if (valor !== undefined && valor !== "") q.set(clave, String(valor));
+  }
+  return request<HistorialRespuesta>(`/admin/sesiones?${q}`);
 }
 
 /**
@@ -241,6 +247,14 @@ export function actualizarSilla(sillaId: string, payload: ActualizarSillaPayload
 /** Vales emitidos por cortes de energía. */
 export function obtenerCreditos(take = 50, skip = 0) {
   return request<CreditosRespuesta>(`/admin/creditos?take=${take}&skip=${skip}`);
+}
+
+/** Anula un vale sin usar. Irreversible; el motivo queda guardado. */
+export function anularCredito(creditoId: string, motivo: string) {
+  return request<CreditoAdmin>(`/admin/creditos/${creditoId}/anular`, {
+    method: "POST",
+    body: JSON.stringify({ motivo }),
+  });
 }
 
 /** Prueba de conexión con el Shelly de la silla (estado al momento). */

@@ -2,9 +2,12 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { EstadoBadge } from "@/components/EstadoBadge";
+import { Desplegable } from "@/components/Desplegable";
 import { FormSilla } from "@/components/FormSilla";
+import { SelectorPeriodo } from "@/components/SelectorPeriodo";
 import {
   activarManual,
+  anularCredito,
   cerrarSesion,
   login,
   obtenerColaAdmin,
@@ -21,6 +24,7 @@ import {
 import type { MetricasAdmin } from "@/lib/api";
 import type {
   CreditoAdmin,
+  FiltroOperaciones,
   PagoRevision,
   ResolverPagoPayload,
   ResultadoPrueba,
@@ -121,7 +125,7 @@ function Login({ onLogin }: { onLogin: () => void }) {
 
 /* ---------- Dashboard ---------- */
 
-/** Filas por página en "Últimas operaciones" y "Vales". */
+/** Filas por página en "Operaciones" y "Vales". */
 const TAM_PAGINA = 10;
 
 /** Índice (base 0) de la última página para `total` filas. */
@@ -156,10 +160,18 @@ function Dashboard({
   onCerrarSesion: () => void;
 }) {
   const [sillas, setSillas] = useState<SillaAdmin[]>([]);
-  /** Página visible de "Últimas operaciones". */
+  /** Página visible de "Operaciones". */
   const [sesiones, setSesiones] = useState<SesionAdmin[]>([]);
   const [totalSesiones, setTotalSesiones] = useState(0);
+  const [ingresosFiltro, setIngresosFiltro] = useState<number | null>(null);
   const [paginaOps, setPaginaOps] = useState(0);
+  /** Lo que el dueño va tocando en la barra de filtros… */
+  const [filtros, setFiltros] = useState<FiltroOperaciones>({});
+  /** …y lo que efectivamente se le pide al backend (con un respiro al tipear). */
+  const [filtrosAplicados, setFiltrosAplicados] = useState<FiltroOperaciones>({});
+  const [valeAAnular, setValeAAnular] = useState<CreditoAdmin | null>(null);
+  /** Operaciones recargándose por un cambio de filtro o de página (no por el refresco cada 5 s). */
+  const [cargandoOps, setCargandoOps] = useState(true);
   /** Métricas de arriba (hoy / mes), calculadas en el backend. */
   const [metricas, setMetricas] = useState<MetricasAdmin | null>(null);
   /** Página visible de "Vales por cortes de energía". */
@@ -181,14 +193,45 @@ function Dashboard({
   const [duracionVale, setDuracionVale] = useState<Record<string, number>>({});
   /** Para descartar respuestas viejas si el usuario cambia de página mientras carga. */
   const ultimoPedido = useRef(0);
+  const ultimoPedidoOps = useRef(0);
 
-  const cargar = useCallback(async () => {
+  const manejarError = useCallback(
+    (e: unknown) => {
+      const mensaje = e instanceof Error ? e.message : "Error de conexión";
+      if (mensaje.includes("401")) onCerrarSesion();
+      setError(mensaje);
+    },
+    [onCerrarSesion],
+  );
+
+  /**
+   * "Operaciones" se pide aparte del resto del panel: al cambiar un filtro o
+   * de página solo se espera este pedido, no los otros cinco.
+   */
+  const cargarOps = useCallback(async () => {
+    const pedido = ++ultimoPedidoOps.current;
+    try {
+      const ops = await obtenerHistorial(TAM_PAGINA, paginaOps * TAM_PAGINA, filtrosAplicados);
+      if (pedido !== ultimoPedidoOps.current) return;
+      setSesiones(ops.items);
+      setTotalSesiones(ops.total);
+      setIngresosFiltro(ops.resumen?.ingresos ?? null);
+      // Si la lista se achicó y la página actual ya no existe, volver a la última.
+      setPaginaOps((p) => Math.min(p, ultimaPagina(ops.total)));
+    } catch (e) {
+      if (pedido !== ultimoPedidoOps.current) return;
+      manejarError(e);
+    } finally {
+      if (pedido === ultimoPedidoOps.current) setCargandoOps(false);
+    }
+  }, [manejarError, paginaOps, filtrosAplicados]);
+
+  const cargarResto = useCallback(async () => {
     const pedido = ++ultimoPedido.current;
     try {
-      const [s, m, ops, c, pr, co] = await Promise.all([
+      const [s, m, c, pr, co] = await Promise.all([
         obtenerSillasAdmin(),
         obtenerMetricas(),
-        obtenerHistorial(TAM_PAGINA, paginaOps * TAM_PAGINA),
         obtenerCreditos(TAM_PAGINA, paginaVales * TAM_PAGINA),
         obtenerPagosRevision(50),
         obtenerColaAdmin(),
@@ -196,29 +239,54 @@ function Dashboard({
       if (pedido !== ultimoPedido.current) return;
       setSillas(s);
       setMetricas(m);
-      setSesiones(ops.items);
-      setTotalSesiones(ops.total);
       setCreditos(c.items);
       setTotalCreditos(c.total);
       setPagosRevision(pr);
       setCola(co);
-      // Si la lista se achicó y la página actual ya no existe, volver a la última.
-      setPaginaOps((p) => Math.min(p, ultimaPagina(ops.total)));
       setPaginaVales((p) => Math.min(p, ultimaPagina(c.total)));
       setError(null);
     } catch (e) {
       if (pedido !== ultimoPedido.current) return;
-      const mensaje = e instanceof Error ? e.message : "Error de conexión";
-      if (mensaje.includes("401")) onCerrarSesion();
-      setError(mensaje);
+      manejarError(e);
     }
-  }, [onCerrarSesion, paginaOps, paginaVales]);
+  }, [manejarError, paginaVales]);
+
+  /** Todo el panel (después de una acción: activar, parar, resolver, anular). */
+  const cargar = useCallback(async () => {
+    await Promise.all([cargarResto(), cargarOps()]);
+  }, [cargarResto, cargarOps]);
+
+  function cambiarPaginaOps(pagina: number) {
+    setCargandoOps(true);
+    setPaginaOps(pagina);
+  }
+
+  // Los filtros se aplican un instante después del último cambio (si se
+  // tocan varios seguidos, un solo pedido) y siempre vuelven a la página 1.
+  // La tabla pasa a "cargando" en el momento del toque, no cuando sale el
+  // pedido. Si la combinación es inválida (rango invertido) no se aplica: la
+  // barra ya muestra el aviso.
+  useEffect(() => {
+    if (problemaFiltros(filtros)) return;
+    setCargandoOps(true);
+    const id = setTimeout(() => {
+      setFiltrosAplicados(filtros);
+      setPaginaOps(0);
+    }, 120);
+    return () => clearTimeout(id);
+  }, [filtros]);
 
   useEffect(() => {
-    cargar();
-    const id = setInterval(cargar, 5000);
+    cargarResto();
+    const id = setInterval(cargarResto, 5000);
     return () => clearInterval(id);
-  }, [cargar]);
+  }, [cargarResto]);
+
+  useEffect(() => {
+    cargarOps();
+    const id = setInterval(cargarOps, 5000);
+    return () => clearInterval(id);
+  }, [cargarOps]);
 
   async function probar(sillaId: string) {
     setPruebas((p) => ({ ...p, [sillaId]: "cargando" }));
@@ -518,13 +586,29 @@ function Dashboard({
         </>
       )}
 
-      <h2 className="mt-8 text-[13px] font-medium text-tinta-suave">
-        Últimas operaciones
-      </h2>
+      <div className="mt-8 flex items-baseline justify-between gap-3">
+        <h2 className="text-[13px] font-medium text-tinta-suave">Operaciones</h2>
+        {metricas && (
+          <p
+            className={`text-xs text-tinta-muted tabular-nums transition-opacity ${
+              cargandoOps ? "opacity-40" : ""
+            }`}
+          >
+            {totalSesiones} {totalSesiones === 1 ? "operación" : "operaciones"}
+            {ingresosFiltro !== null &&
+              ` · $${ingresosFiltro.toLocaleString("es-AR")} cobrados`}
+          </p>
+        )}
+      </div>
       <section className="mt-2.5 overflow-hidden rounded-xl border border-borde bg-marfil">
-        {sesiones.length === 0 ? (
+        <BarraFiltros filtros={filtros} sillas={sillas} onCambiar={setFiltros} />
+        {cargandoOps ? (
+          <OperacionesCargando filas={Math.min(TAM_PAGINA, sesiones.length || 4)} />
+        ) : sesiones.length === 0 ? (
           <p className="px-4 py-6 text-center text-[13px] text-tinta-muted">
-            Sin operaciones todavía
+            {hayFiltros(filtrosAplicados)
+              ? "Ninguna operación coincide con los filtros"
+              : "Sin operaciones todavía"}
           </p>
         ) : (
           <>
@@ -551,15 +635,7 @@ function Dashboard({
             </ul>
             {/* Tablet / escritorio: tabla */}
             <table className="hidden w-full text-[13px] sm:table">
-              <thead>
-                <tr className="text-left text-tinta-muted">
-                  <th className="px-4 py-2.5 font-medium">Fecha</th>
-                  <th className="px-2 py-2.5 font-medium">Sillón</th>
-                  <th className="px-2 py-2.5 font-medium">Monto</th>
-                  <th className="px-4 py-2.5 font-medium">Estado</th>
-                  <th className="px-4 py-2.5 font-medium">Detalle</th>
-                </tr>
-              </thead>
+              <EncabezadoOperaciones />
               <tbody>
                 {sesiones.map((s) => (
                   <tr key={s.id} className="border-t border-borde-suave">
@@ -580,7 +656,7 @@ function Dashboard({
             </table>
           </>
         )}
-        <Paginador pagina={paginaOps} total={totalSesiones} onCambiar={setPaginaOps} />
+        <Paginador pagina={paginaOps} total={totalSesiones} onCambiar={cambiarPaginaOps} />
       </section>
 
       <h2 className="mt-8 text-[13px] font-medium text-tinta-suave">
@@ -607,6 +683,18 @@ function Dashboard({
                   <p className="mt-0.5 text-tinta-muted">
                     Emitido {formatoFecha(c.creadoEn)}
                   </p>
+                  {c.estado === "ANULADO" && c.motivoAnulacion && (
+                    <p className="mt-0.5 text-tinta-muted">Anulado: {c.motivoAnulacion}</p>
+                  )}
+                  {c.estado === "DISPONIBLE" && (
+                    <button
+                      type="button"
+                      onClick={() => setValeAAnular(c)}
+                      className={`${BTN_PELIGRO} mt-2.5 w-full`}
+                    >
+                      Anular vale
+                    </button>
+                  )}
                 </li>
               ))}
             </ul>
@@ -618,7 +706,10 @@ function Dashboard({
                   <th className="px-2 py-2.5 font-medium">Sillón</th>
                   <th className="px-2 py-2.5 font-medium">Minutos</th>
                   <th className="px-2 py-2.5 font-medium">Emitido</th>
-                  <th className="px-4 py-2.5 font-medium">Estado</th>
+                  <th className="px-2 py-2.5 font-medium">Estado</th>
+                  <th className="px-4 py-2.5">
+                    <span className="sr-only">Acciones</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -628,8 +719,24 @@ function Dashboard({
                     <td className="px-2 py-2.5">{c.sesionOrigen?.silla?.nombre ?? "—"}</td>
                     <td className="px-2 py-2.5 tabular-nums">{c.duracionMin}</td>
                     <td className="px-2 py-2.5 text-tinta-suave">{formatoFecha(c.creadoEn)}</td>
-                    <td className="px-4 py-2.5">
+                    <td className="px-2 py-2.5">
                       <BadgeCredito credito={c} />
+                      {c.estado === "ANULADO" && c.motivoAnulacion && (
+                        <p className="mt-1 max-w-[16rem] text-xs text-tinta-muted">
+                          {c.motivoAnulacion}
+                        </p>
+                      )}
+                    </td>
+                    <td className="px-4 py-2.5 text-right">
+                      {c.estado === "DISPONIBLE" && (
+                        <button
+                          type="button"
+                          onClick={() => setValeAAnular(c)}
+                          className={BTN_SUAVE}
+                        >
+                          Anular
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -639,6 +746,18 @@ function Dashboard({
         )}
         <Paginador pagina={paginaVales} total={totalCreditos} onCambiar={setPaginaVales} />
       </section>
+
+      {valeAAnular && (
+        <ModalAnularVale
+          vale={valeAAnular}
+          onCancelar={() => setValeAAnular(null)}
+          onConfirmar={async (motivo) => {
+            await anularCredito(valeAAnular.id, motivo);
+            setValeAAnular(null);
+            await cargar();
+          }}
+        />
+      )}
 
       {confirmarParar && (
         <ModalConfirmar
@@ -654,6 +773,318 @@ function Dashboard({
         />
       )}
     </main>
+  );
+}
+
+/* ---------- Carga de "Operaciones" ---------- */
+
+function EncabezadoOperaciones() {
+  return (
+    <thead>
+      <tr className="text-left text-tinta-muted">
+        <th className="px-4 py-2.5 font-medium">Fecha</th>
+        <th className="px-2 py-2.5 font-medium">Sillón</th>
+        <th className="px-2 py-2.5 font-medium">Monto</th>
+        <th className="px-4 py-2.5 font-medium">Estado</th>
+        <th className="px-4 py-2.5 font-medium">Detalle</th>
+      </tr>
+    </thead>
+  );
+}
+
+/** Bloque gris que late en lugar de un dato. */
+function Bloque({ className }: { className: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={`animate-pulse bg-pista motion-reduce:animate-none ${
+        className.includes("rounded-") ? "" : "rounded-md"
+      } ${className}`}
+    />
+  );
+}
+
+// Anchos distintos por fila para que no parezca una grilla de barras iguales.
+const ANCHOS_DETALLE = ["w-28", "w-40", "w-24", "w-36", "w-32"];
+const ANCHOS_BADGE = ["w-20", "w-24", "w-[4.5rem]", "w-20", "w-[5.5rem]"];
+
+/**
+ * Skeleton de "Operaciones": las mismas tarjetas (celular) y la misma tabla
+ * (escritorio) con bloques en lugar de los datos, para que al llegar la
+ * respuesta no salte nada. Encabezados de la tabla, reales.
+ */
+function OperacionesCargando({ filas }: { filas: number }) {
+  const indices = Array.from({ length: Math.max(1, filas) }, (_, i) => i);
+  return (
+    <div aria-busy="true">
+      <span className="sr-only">Cargando operaciones…</span>
+      <ul className="divide-y divide-borde-suave text-[13px] sm:hidden">
+        {indices.map((i) => (
+          <li key={i} className="px-4 py-3">
+            <div className="flex items-center justify-between gap-3">
+              <Bloque className="h-5 w-20" />
+              <Bloque className="h-[1.1rem] w-14" />
+            </div>
+            <div className="mt-1.5 flex items-center justify-between gap-3">
+              <Bloque className="h-[1.1rem] w-28" />
+              <Bloque className={`h-6 rounded-full ${ANCHOS_BADGE[i % 5]}`} />
+            </div>
+            {/* La mayoría de las filas reales tienen una línea de detalle (motivo de cierre). */}
+            {i % 4 !== 0 && (
+              <p className="mt-1.5">
+                <Bloque className={`inline-block h-[1.1rem] align-middle ${ANCHOS_DETALLE[i % 5]}`} />
+              </p>
+            )}
+          </li>
+        ))}
+      </ul>
+      <table className="hidden w-full text-[13px] sm:table">
+        <EncabezadoOperaciones />
+        <tbody>
+          {indices.map((i) => (
+            <tr key={i} className="border-t border-borde-suave">
+              <td className="px-4 py-2.5">
+                <Bloque className="inline-block h-[1.1rem] w-24 align-middle" />
+              </td>
+              <td className="px-2 py-2.5">
+                <Bloque className="inline-block h-[1.1rem] w-14 align-middle" />
+              </td>
+              <td className="px-2 py-2.5">
+                <Bloque className="inline-block h-[1.1rem] w-12 align-middle" />
+              </td>
+              <td className="px-4 py-2.5">
+                <Bloque className={`inline-block h-5 rounded-full align-middle ${ANCHOS_BADGE[i % 5]}`} />
+              </td>
+              <td className="px-4 py-2.5">
+                <Bloque className={`inline-block h-[1.1rem] align-middle ${ANCHOS_DETALLE[i % 5]}`} />
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/* ---------- Filtros de "Operaciones" ---------- */
+
+type PeriodoUI = NonNullable<FiltroOperaciones["periodo"]> | "todo";
+
+const PERIODOS: { valor: PeriodoUI; texto: string }[] = [
+  { valor: "todo", texto: "Todo" },
+  { valor: "hoy", texto: "Hoy" },
+  { valor: "semana", texto: "Semana" },
+  { valor: "mes", texto: "Mes" },
+  { valor: "rango", texto: "Período" },
+];
+
+const CLASE_INPUT =
+  "w-full min-w-0 rounded-xl border border-borde bg-crema px-3 py-2 text-base outline-none sm:text-sm placeholder:text-arena focus:border-borde-fuerte";
+
+function hayFiltros(f: FiltroOperaciones) {
+  return Object.values(f).some((v) => v !== undefined && v !== "");
+}
+
+/**
+ * Texto de cada opción de masaje en el filtro de monto: "$3.000 · 5 min" si
+ * todos los sillones la tienen igual; si difieren entre sillones, solo
+ * "Opción N" (el filtro es por la opción, no por el precio exacto).
+ */
+function textoOpcion(sillas: SillaAdmin[], n: 1 | 2): string {
+  const valores = new Set(
+    sillas.map((s) =>
+      n === 1
+        ? `${s.opcion1Precio}|${s.opcion1DuracionMin}`
+        : `${s.opcion2Precio}|${s.opcion2DuracionMin}`,
+    ),
+  );
+  if (valores.size !== 1) return `Opción ${n}`;
+  const [precio, minutos] = [...valores][0].split("|").map(Number);
+  return `$${precio.toLocaleString("es-AR")} · ${minutos} min`;
+}
+
+/** Combinaciones que el backend rechazaría: se avisan en la barra y no se aplican. */
+function problemaFiltros(f: FiltroOperaciones): string | null {
+  if (f.periodo === "rango" && f.desde && f.hasta && f.desde > f.hasta) {
+    return "La fecha \"desde\" es posterior a \"hasta\"";
+  }
+  return null;
+}
+
+function BarraFiltros({
+  filtros,
+  sillas,
+  onCambiar,
+}: {
+  filtros: FiltroOperaciones;
+  sillas: SillaAdmin[];
+  onCambiar: (f: FiltroOperaciones) => void;
+}) {
+  const periodo: PeriodoUI = filtros.periodo ?? "todo";
+  const problema = problemaFiltros(filtros);
+
+  return (
+    <div className="space-y-3 border-b border-borde-suave px-4 py-3.5">
+      <div
+        role="group"
+        aria-label="Período"
+        className="-mx-4 flex gap-1.5 overflow-x-auto px-4 [scrollbar-width:none]"
+      >
+        {PERIODOS.map((p) => {
+          const activo = periodo === p.valor;
+          return (
+            <button
+              key={p.valor}
+              type="button"
+              aria-pressed={activo}
+              onClick={() =>
+                onCambiar({
+                  ...filtros,
+                  periodo: p.valor === "todo" ? undefined : p.valor,
+                  // Las fechas sueltas solo tienen sentido en "Período".
+                  ...(p.valor === "rango" ? {} : { desde: undefined, hasta: undefined }),
+                })
+              }
+              className={`min-h-9 shrink-0 rounded-full border px-3.5 text-[13px] transition sm:min-h-8 ${
+                activo
+                  ? "border-tinta bg-tinta text-marfil"
+                  : "border-borde-fuerte text-tinta-suave hover:bg-panal"
+              }`}
+            >
+              {p.texto}
+            </button>
+          );
+        })}
+      </div>
+
+      {periodo === "rango" && (
+        <SelectorPeriodo
+          desde={filtros.desde}
+          hasta={filtros.hasta}
+          abiertoAlInicio={!filtros.desde && !filtros.hasta}
+          onCambiar={(r) => onCambiar({ ...filtros, desde: r.desde, hasta: r.hasta })}
+        />
+      )}
+
+      <div className="grid grid-cols-2 items-end gap-3 sm:grid-cols-[1fr_1fr_auto]">
+        <Desplegable
+          etiqueta="Monto"
+          valor={filtros.opcion ?? ""}
+          opciones={[
+            { valor: "", texto: "Todos" },
+            { valor: "1", texto: textoOpcion(sillas, 1) },
+            { valor: "2", texto: textoOpcion(sillas, 2) },
+            { valor: "manual", texto: "Manual (sin cobro)" },
+          ]}
+          onCambiar={(v) => onCambiar({ ...filtros, opcion: v || undefined })}
+        />
+        <Desplegable
+          etiqueta="Estado"
+          valor={filtros.estado ?? ""}
+          opciones={[
+            { valor: "", texto: "Todos" },
+            { valor: "en_curso", texto: "En curso" },
+            { valor: "completada", texto: "Completadas" },
+            { valor: "cancelada", texto: "Canceladas" },
+          ]}
+          onCambiar={(v) => onCambiar({ ...filtros, estado: v || undefined })}
+        />
+        <button
+          type="button"
+          onClick={() => onCambiar({})}
+          disabled={!hayFiltros(filtros)}
+          className={`${BTN_SUAVE} col-span-2 sm:col-span-1`}
+        >
+          Limpiar
+        </button>
+      </div>
+
+      {problema && (
+        <p role="alert" className="text-[13px] text-brand-ink">
+          {problema}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Confirmación para anular un vale. Pide el motivo (queda guardado junto al
+ * vale) y avisa que no se puede deshacer.
+ */
+function ModalAnularVale({
+  vale,
+  onConfirmar,
+  onCancelar,
+}: {
+  vale: CreditoAdmin;
+  onConfirmar: (motivo: string) => Promise<void>;
+  onCancelar: () => void;
+}) {
+  const [motivo, setMotivo] = useState("");
+  const [enviando, setEnviando] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const valido = motivo.trim().length >= 3;
+
+  async function confirmar(e: React.FormEvent) {
+    e.preventDefault();
+    if (!valido || enviando) return;
+    setEnviando(true);
+    setError(null);
+    try {
+      await onConfirmar(motivo.trim());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo anular el vale");
+      setEnviando(false);
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-tinta/25 px-4 backdrop-blur-[2px]"
+      onClick={enviando ? undefined : onCancelar}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Anular vale"
+    >
+      <form
+        onSubmit={confirmar}
+        className="w-full max-w-sm rounded-2xl border border-borde bg-marfil p-5 shadow-xl sm:p-6"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h3 className="text-[17px] font-medium">Anular vale {vale.codigo}</h3>
+        <p className="mt-2 text-sm leading-relaxed text-tinta-suave">
+          El código deja de servir para pedir turno ({vale.duracionMin} min
+          {vale.sesionOrigen?.silla?.nombre ? ` · ${vale.sesionOrigen.silla.nombre}` : ""}).
+          No se puede deshacer.
+        </p>
+        <label className="mt-4 flex flex-col gap-1.5">
+          <span className="text-xs text-tinta-muted">Motivo</span>
+          <textarea
+            value={motivo}
+            onChange={(e) => setMotivo(e.target.value)}
+            maxLength={300}
+            rows={2}
+            autoFocus
+            placeholder="Ej.: se le devolvió la plata por Mercado Pago"
+            className={`${CLASE_INPUT} resize-none`}
+          />
+        </label>
+        {error && <p className="mt-2 text-[13px] text-brand-ink">{error}</p>}
+        <div className="mt-6 flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end">
+          <button type="button" onClick={onCancelar} disabled={enviando} className={BTN}>
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            disabled={!valido || enviando}
+            className="inline-flex min-h-10 items-center justify-center rounded-[10px] bg-brand-strong px-4 py-2.5 text-[13px] font-medium text-white transition hover:bg-brand-hover disabled:opacity-50 sm:min-h-0"
+          >
+            {enviando ? "Anulando…" : "Anular vale"}
+          </button>
+        </div>
+      </form>
+    </div>
   );
 }
 
@@ -852,6 +1283,7 @@ function BadgeCredito({ credito }: { credito: CreditoAdmin }) {
     DISPONIBLE: ["bg-brand-soft text-brand-ink", "Sin usar"],
     CANJEADO: ["bg-salvia-claro text-salvia-oscuro", "Usado"],
     VENCIDO: ["bg-pista text-tinta-muted", "Vencido"],
+    ANULADO: ["bg-pista text-tinta-muted line-through decoration-tinta-muted/50", "Anulado"],
   };
   const [clases, texto] = estilos[credito.estado];
   return (
@@ -859,17 +1291,19 @@ function BadgeCredito({ credito }: { credito: CreditoAdmin }) {
   );
 }
 
+/** Clases y texto de cada estado de sesión (badge de la tabla). */
+const ESTADOS_SESION: Record<SesionAdmin["estado"], [string, string]> = {
+  ACTIVA: ["bg-brand-soft text-brand-ink", "Activa"],
+  SALIDA: ["bg-brand-soft text-brand-ink", "Levantando sillón"],
+  COMPLETADA: ["bg-salvia-claro text-salvia-oscuro", "Completada"],
+  PENDIENTE: ["bg-panal text-tinta-suave", "Pendiente"],
+  ESPERANDO_CONFIRMACION: ["bg-panal text-tinta-suave", "Esperando al cliente"],
+  ESPERANDO_ENERGIA: ["bg-panal text-tinta-suave", "Esperando luz"],
+  CANCELADA: ["bg-pista text-tinta-muted", "Cancelada"],
+};
+
 function BadgeSesion({ estado }: { estado: SesionAdmin["estado"] }) {
-  const estilos: Record<SesionAdmin["estado"], [string, string]> = {
-    ACTIVA: ["bg-brand-soft text-brand-ink", "Activa"],
-    SALIDA: ["bg-brand-soft text-brand-ink", "Levantando sillón"],
-    COMPLETADA: ["bg-salvia-claro text-salvia-oscuro", "Completada"],
-    PENDIENTE: ["bg-panal text-tinta-suave", "Pendiente"],
-    ESPERANDO_CONFIRMACION: ["bg-panal text-tinta-suave", "Esperando al cliente"],
-    ESPERANDO_ENERGIA: ["bg-panal text-tinta-suave", "Esperando luz"],
-    CANCELADA: ["bg-pista text-tinta-muted", "Cancelada"],
-  };
-  const [clases, texto] = estilos[estado];
+  const [clases, texto] = ESTADOS_SESION[estado];
   return (
     <span className={`whitespace-nowrap rounded-full px-2.5 py-1 text-xs ${clases}`}>{texto}</span>
   );

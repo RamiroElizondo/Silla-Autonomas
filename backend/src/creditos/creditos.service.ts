@@ -1,4 +1,5 @@
 import {
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
@@ -155,6 +156,41 @@ export class CreditosService {
       this.prisma.credito.count(),
     ]);
     return { total, items };
+  }
+
+  /**
+   * Revoca un vale que todavía no se usó. Igual que `tomar`, es un
+   * `updateMany` condicionado a DISPONIBLE: si el cliente lo está canjeando
+   * en ese mismo instante, gana uno solo de los dos y nunca queda un turno
+   * generado por un vale anulado. Del lado del cliente, canjear un vale
+   * anulado responde el mismo mensaje genérico que uno usado o vencido.
+   */
+  async anular(id: string, motivo: string): Promise<Credito> {
+    const resultado = await this.prisma.credito.updateMany({
+      where: { id, estado: 'DISPONIBLE' },
+      data: { estado: 'ANULADO', anuladoEn: new Date(), motivoAnulacion: motivo },
+    });
+
+    if (resultado.count === 0) {
+      const credito = await this.prisma.credito.findUnique({
+        where: { id },
+        select: { codigo: true, estado: true },
+      });
+      if (!credito) throw new NotFoundException('Vale no encontrado');
+      const estado: Record<string, string> = {
+        CANJEADO: 'ya fue usado',
+        VENCIDO: 'ya venció',
+        ANULADO: 'ya estaba anulado',
+      };
+      throw new ConflictException(
+        `El vale ${credito.codigo} ${estado[credito.estado] ?? 'no está disponible'}: ` +
+          'solo se puede anular uno sin usar',
+      );
+    }
+
+    const credito = await this.prisma.credito.findUniqueOrThrow({ where: { id } });
+    this.logger.warn(`Crédito ${credito.codigo} anulado desde el panel: ${motivo}`);
+    return credito;
   }
 
   /** Barrido horario: marca vencidos los que nadie reclamó. */

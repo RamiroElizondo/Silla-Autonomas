@@ -48,6 +48,7 @@ enum EstadoCredito {
   DISPONIBLE
   CANJEADO
   VENCIDO
+  ANULADO // el dueño lo revocó a mano desde el panel (ver anuladoEn / motivoAnulacion)
 }
 
 model Silla {
@@ -214,6 +215,11 @@ model Credito {
   creadoEn   DateTime  @default(now()) @map("creado_en")
   venceEn    DateTime  @map("vence_en")
   canjeadoEn DateTime? @map("canjeado_en")
+
+  // Revocación manual desde el panel. Solo se puede anular un vale
+  // DISPONIBLE; el motivo es obligatorio para que quede el porqué.
+  anuladoEn       DateTime? @map("anulado_en")
+  motivoAnulacion String?   @map("motivo_anulacion")
 
   @@index([estado, venceEn])
   @@map("creditos")

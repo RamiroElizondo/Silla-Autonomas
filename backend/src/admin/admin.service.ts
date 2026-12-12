@@ -14,7 +14,12 @@ import {
   ShellyService,
 } from '../shelly/shelly.service';
 import { ActualizarSillaDto } from './dto/actualizar-silla.dto';
+import { FiltroOperacionesDto } from './dto/filtro-operaciones.dto';
+import { construirFiltroOperaciones, inicioEnArgentina } from './filtro-operaciones';
 import { CrearSillaDto } from './dto/crear-silla.dto';
+
+/** Estados en los que una sesión cuenta como cobrada (métricas y resumen). */
+const SESION_COBRADA: EstadoSesion[] = ['ACTIVA', 'SALIDA', 'COMPLETADA'];
 
 @Injectable()
 export class AdminService {
@@ -170,10 +175,17 @@ export class AdminService {
     }));
   }
 
-  /** Historial de sesiones, paginado, más recientes primero. */
-  async sesiones(take = 50, skip = 0) {
-    const [items, total] = await this.prisma.$transaction([
+  /**
+   * Operaciones (sesiones), paginadas, más recientes primero, con los
+   * filtros de la tabla del panel. `resumen.ingresos` suma lo cobrado dentro
+   * del filtro con la misma regla que las métricas: sesiones ACTIVA, SALIDA
+   * o COMPLETADA y no manuales.
+   */
+  async sesiones(take = 50, skip = 0, filtros: FiltroOperacionesDto = {}) {
+    const where = construirFiltroOperaciones(filtros);
+    const [items, total, ingresos] = await this.prisma.$transaction([
       this.prisma.sesion.findMany({
+        where,
         take,
         skip,
         orderBy: { creadaEn: 'desc' },
@@ -182,9 +194,20 @@ export class AdminService {
           pagos: { select: { paymentIdMp: true, monto: true, estado: true } },
         },
       }),
-      this.prisma.sesion.count(),
+      this.prisma.sesion.count({ where }),
+      this.prisma.sesion.aggregate({
+        _sum: { monto: true },
+        where: {
+          AND: [where, { estado: { in: SESION_COBRADA }, esManual: false }],
+        },
+      }),
     ]);
-    return { total, items };
+    return { total, items, resumen: { ingresos: Number(ingresos._sum.monto ?? 0) } };
+  }
+
+  /** Anula (revoca) un vale que todavía no se usó. */
+  anularCredito(id: string, motivo: string) {
+    return this.creditos.anular(id, motivo);
   }
 
   /**
@@ -209,9 +232,7 @@ export class AdminService {
     const ahora = new Date();
     const inicioHoy = inicioEnArgentina(ahora, 'dia');
     const inicioMes = inicioEnArgentina(ahora, 'mes');
-    const cobrada = {
-      estado: { in: ['ACTIVA', 'SALIDA', 'COMPLETADA'] as EstadoSesion[] },
-    };
+    const cobrada = { estado: { in: SESION_COBRADA } };
 
     const [sesionesHoy, ingresosHoy, sesionesMes, ingresosMes] =
       await this.prisma.$transaction([
@@ -270,14 +291,5 @@ export class AdminService {
   }
 }
 
-/** Argentina no tiene horario de verano: UTC-3 fijo. */
-const OFFSET_AR_MS = 3 * 60 * 60_000;
-
-/** Inicio del día o del mes en curso en hora de Argentina, como instante UTC. */
-export function inicioEnArgentina(ahora: Date, unidad: 'dia' | 'mes'): Date {
-  const local = new Date(ahora.getTime() - OFFSET_AR_MS);
-  const y = local.getUTCFullYear();
-  const m = local.getUTCMonth();
-  const d = unidad === 'dia' ? local.getUTCDate() : 1;
-  return new Date(Date.UTC(y, m, d) + OFFSET_AR_MS);
-}
+// Vive en filtro-operaciones.ts; se re-exporta para no romper imports viejos.
+export { inicioEnArgentina };

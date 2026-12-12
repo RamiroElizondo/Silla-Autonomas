@@ -17,7 +17,9 @@ import { SesionesService } from '../sesiones/sesiones.service';
 import { HeartbeatService } from '../shelly/heartbeat.service';
 import { AdminService } from './admin.service';
 import { ActivarManualDto, ActualizarSillaDto } from './dto/actualizar-silla.dto';
+import { AnularCreditoDto } from './dto/anular-credito.dto';
 import { CrearSillaDto } from './dto/crear-silla.dto';
+import { FiltroOperacionesDto } from './dto/filtro-operaciones.dto';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { ParseIntMinPipe } from '../common/parse-int-min.pipe';
 
@@ -64,12 +66,14 @@ export class AdminController {
     return this.admin.cola();
   }
 
+  /** Operaciones (sesiones) con filtros de fecha, monto y estado. */
   @Get('sesiones')
   historial(
     @Query('take', new DefaultValuePipe(50), ParseIntPipe, new ParseIntMinPipe(1)) take: number,
     @Query('skip', new DefaultValuePipe(0), ParseIntPipe, new ParseIntMinPipe(0)) skip: number,
+    @Query() filtros: FiltroOperacionesDto,
   ) {
-    return this.admin.sesiones(Math.min(take, 200), skip);
+    return this.admin.sesiones(Math.min(take, 200), skip, filtros);
   }
 
   /** Vales por cortes de energía: cuáles se emitieron y cuáles se usaron. */
@@ -79,6 +83,18 @@ export class AdminController {
     @Query('skip', new DefaultValuePipe(0), ParseIntPipe, new ParseIntMinPipe(0)) skip: number,
   ) {
     return this.admin.listarCreditos(Math.min(take, 200), skip);
+  }
+
+  /**
+   * Anula un vale sin usar (código filtrado, emitido por error, pago
+   * reembolsado). Irreversible: el código deja de servir para canjear.
+   */
+  @Post('creditos/:id/anular')
+  anularCredito(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: AnularCreditoDto,
+  ) {
+    return this.admin.anularCredito(id, dto.motivo);
   }
 
   @Get('metricas')

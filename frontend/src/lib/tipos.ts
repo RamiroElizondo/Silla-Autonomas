@@ -49,11 +49,14 @@ export interface EstadoPublico {
   sinEnergia: boolean;
 }
 
+/** ANULADO: el dueño lo revocó desde el panel. */
+export type EstadoCredito = "DISPONIBLE" | "CANJEADO" | "VENCIDO" | "ANULADO";
+
 /** Vale por tiempo pagado que no se pudo prestar (corte de energía). */
 export interface CreditoPublico {
   codigo: string;
   duracionMin: number;
-  estado: "DISPONIBLE" | "CANJEADO" | "VENCIDO";
+  estado: EstadoCredito;
   venceEn: string;
 }
 
@@ -222,12 +225,14 @@ export interface SesionAdmin {
 export interface CreditoAdmin {
   id: string;
   codigo: string;
-  estado: "DISPONIBLE" | "CANJEADO" | "VENCIDO";
+  estado: EstadoCredito;
   duracionMin: number;
   motivo: string;
   creadoEn: string;
   venceEn: string;
   canjeadoEn: string | null;
+  anuladoEn: string | null;
+  motivoAnulacion: string | null;
   sesionOrigen: { id: string; silla: { nombre: string } } | null;
   turnoGenerado: { id: string; codigo: string | null; estado: EstadoTurno } | null;
 }
@@ -241,6 +246,20 @@ export interface CreditosRespuesta {
 export interface HistorialRespuesta {
   items: SesionAdmin[];
   total: number;
+  /** Cobrado dentro del filtro (sin manuales ni canceladas). */
+  resumen: { ingresos: number };
+}
+
+/** Filtros de la tabla "Operaciones" (GET /admin/sesiones). */
+export interface FiltroOperaciones {
+  periodo?: "hoy" | "semana" | "mes" | "rango";
+  /** AAAA-MM-DD, inclusive. Solo con periodo "rango". */
+  desde?: string;
+  hasta?: string;
+  /** Opción de masaje cobrada (1 o 2) o activaciones manuales. */
+  opcion?: "1" | "2" | "manual";
+  /** Agrupado: los estados intermedios van todos en "en_curso". */
+  estado?: "en_curso" | "completada" | "cancelada";
 }
 
 /**

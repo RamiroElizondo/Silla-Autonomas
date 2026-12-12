@@ -1,4 +1,4 @@
-import { Logger, NotFoundException } from '@nestjs/common';
+import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import { CreditosService, VIGENCIA_CREDITO_DIAS } from './creditos.service';
 import { generarCodigoCredito } from './codigo-credito.util';
 
@@ -355,5 +355,58 @@ describe('CreditosService.vencerCaducados', () => {
     await servicio.vencerCaducados();
 
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('3 crédito'));
+  });
+});
+
+describe('CreditosService.anular', () => {
+  function prismaAnular(count: number, existente: { codigo: string; estado: string } | null) {
+    return {
+      credito: {
+        updateMany: jest.fn().mockResolvedValue({ count }),
+        findUnique: jest.fn().mockResolvedValue(existente),
+        findUniqueOrThrow: jest
+          .fn()
+          .mockResolvedValue({ id: 'c1', codigo: 'LUZ-4821', estado: 'ANULADO' }),
+      },
+    } as any;
+  }
+
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('anula solo si está DISPONIBLE, en un único updateMany condicional, guardando fecha y motivo', async () => {
+    const prisma = prismaAnular(1, null);
+    const servicio = new CreditosService(prisma);
+
+    const r = await servicio.anular('c1', 'Se reembolsó el pago');
+
+    expect(prisma.credito.updateMany).toHaveBeenCalledWith({
+      where: { id: 'c1', estado: 'DISPONIBLE' },
+      data: {
+        estado: 'ANULADO',
+        anuladoEn: expect.any(Date),
+        motivoAnulacion: 'Se reembolsó el pago',
+      },
+    });
+    expect(r.estado).toBe('ANULADO');
+  });
+
+  it('vale inexistente: 404', async () => {
+    const servicio = new CreditosService(prismaAnular(0, null));
+    await expect(servicio.anular('nope', 'x y z')).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it.each([
+    ['CANJEADO', 'ya fue usado'],
+    ['VENCIDO', 'ya venció'],
+    ['ANULADO', 'ya estaba anulado'],
+  ])('vale %s: 409 explicando el estado', async (estado, texto) => {
+    const servicio = new CreditosService(prismaAnular(0, { codigo: 'LUZ-4821', estado }));
+    const error = await servicio.anular('c1', 'motivo').catch((e) => e);
+    expect(error).toBeInstanceOf(ConflictException);
+    expect(error.message).toContain(texto);
+    expect(error.message).toContain('LUZ-4821');
   });
 });

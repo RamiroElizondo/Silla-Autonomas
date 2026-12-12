@@ -58,7 +58,9 @@ export function TarjetaCredito({
 
       {yaUsado ? (
         <p className="mt-4 text-sm text-tinta-suave">
-          Este vale ya fue {credito.estado === "CANJEADO" ? "usado" : "vencido"}.
+          {credito.estado === "ANULADO"
+            ? "Este vale fue anulado. Si creés que es un error, consultá en el local."
+            : `Este vale ya fue ${credito.estado === "CANJEADO" ? "usado" : "vencido"}.`}
         </p>
       ) : (
         <>
