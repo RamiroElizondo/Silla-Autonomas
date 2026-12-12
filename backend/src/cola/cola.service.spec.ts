@@ -1136,3 +1136,47 @@ describe('ColaService.estadoTurno — gracia de inicio y salida (todo cliente de
     expect(estado.segundosSalida).toBe(30);
   });
 });
+
+describe('ColaService.encolarPagoTardio — pago tardío con el sillón ocupado', () => {
+  it('crea un turno EN_COLA con el monto y la opción de la sesión vencida', async () => {
+    const { servicio, prisma } = crearServicio();
+    prisma.sesion.findUnique = jest.fn().mockResolvedValue({
+      id: 'sesion-7',
+      monto: 5900,
+      duracionMin: 10,
+      opcion: 2,
+      ipHash: 'hash-x',
+    });
+
+    const r = await servicio.encolarPagoTardio('sesion-7');
+
+    expect(prisma.turno.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        externalReference: 'tardio:sesion-7',
+        monto: 5900,
+        duracionMin: 10,
+        opcion: 2,
+        estado: 'EN_COLA',
+        pagadoEn: expect.any(Date),
+      }),
+    });
+    expect(r.turnoId).toBe('turno-1');
+    expect(r.codigo).toEqual(expect.any(String));
+  });
+
+  it('idempotente: si el turno ya existe lo devuelve sin crear otro', async () => {
+    const { servicio, prisma } = crearServicio();
+    prisma.turno.findUnique.mockImplementation((args: any) =>
+      Promise.resolve(
+        args.where.externalReference === 'tardio:sesion-7'
+          ? { id: 'turno-viejo', codigo: 'XYZ-0001' }
+          : null,
+      ),
+    );
+
+    const r = await servicio.encolarPagoTardio('sesion-7');
+
+    expect(r).toEqual({ turnoId: 'turno-viejo', codigo: 'XYZ-0001' });
+    expect(prisma.turno.create).not.toHaveBeenCalled();
+  });
+});

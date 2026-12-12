@@ -175,6 +175,8 @@ export interface EstadoSesionPublico {
   cortes: number;
   segundosCompensados: number;
   motivoCierre: string | null;
+  /** Pago tardío con el sillón ocupado: el turno de la cola donde quedó el cliente. */
+  turnoPagoTardioId?: string | null;
   credito: CreditoPublico | null;
 }
 

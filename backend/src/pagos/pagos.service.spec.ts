@@ -333,6 +333,36 @@ describe('PagosService.confirmarRetornoSilla', () => {
 
     await expect(servicio.confirmarRetornoSilla('silla-1', 'pay-1')).rejects.toThrow(/venció/);
   });
+
+  it('pago tardío con el sillón ocupado: devuelve el turno de la cola en vez de "ya venció"', async () => {
+    const findUnique = jest.fn((args: any) => {
+      if (args.where.externalReference) {
+        return Promise.resolve({ id: 'sesion-1', sillaId: 'silla-1', monto: 1000 });
+      }
+      if (args.where.id) return Promise.resolve({ estado: 'CANCELADA' });
+      return Promise.resolve(null);
+    });
+    const turnoFindUnique = jest.fn((args: any) =>
+      Promise.resolve(
+        args.where.externalReference === 'tardio:sesion-1' ? { id: 'turno-9' } : null,
+      ),
+    );
+    const { servicio } = crearServicio({
+      obtenerPago: jest.fn().mockResolvedValue({
+        status: 'approved',
+        external_reference: 'ref-1',
+        transaction_amount: 1000,
+        currency_id: 'ARS',
+      }),
+      prismaSesion: { findUnique },
+      prismaTurno: { findUnique: turnoFindUnique },
+    });
+
+    await expect(servicio.confirmarRetornoSilla('silla-1', 'pay-1')).resolves.toEqual({
+      ok: true,
+      turnoId: 'turno-9',
+    });
+  });
 });
 
 describe('PagosService.confirmarRetornoTurno', () => {

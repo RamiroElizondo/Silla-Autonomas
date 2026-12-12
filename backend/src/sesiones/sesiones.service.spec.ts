@@ -2,6 +2,7 @@ import { ConflictException, NotFoundException } from '@nestjs/common';
 import {
   GRACIA_REINICIO_SEG,
   MARGEN_AUTO_OFF_SEG,
+  MAX_ATRASO_PAGO_MIN,
   MAX_ESPERA_ENERGIA_SEG,
   RESTO_DESPRECIABLE_SEG,
   restoDespreciableSeg,
@@ -36,6 +37,8 @@ function crearServicio() {
     },
     turno: {
       updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      count: jest.fn().mockResolvedValue(0),
+      findUnique: jest.fn().mockResolvedValue(null),
     },
     $transaction: jest.fn((ops: Promise<unknown>[]) => Promise.all(ops)),
   };
@@ -1783,5 +1786,121 @@ describe('SesionesService — gracia de inicio y fase SALIDA (retorno de la sill
         data: expect.objectContaining({ estado: 'CANCELADA', motivoCierre: 'parada_de_emergencia' }),
       }),
     );
+  });
+});
+
+describe('SesionesService.reabrirPorPagoTardio — Mercado Pago confirma después de vencer la reserva', () => {
+  const vencida = {
+    ...filaBase,
+    estado: 'CANCELADA' as const,
+    motivoCierre: 'pago_no_recibido',
+    inicio: null,
+    finProgramado: null,
+    creadaEn: new Date(Date.now() - 5 * 60_000),
+    silla: { ...filaBase.silla, estado: 'LIBRE' },
+  };
+
+  it('sillón libre y cola vacía: reabre la sesión y enciende el relé', async () => {
+    const { servicio, prisma, shelly } = crearServicio();
+    prisma.sesion.findUnique
+      .mockResolvedValueOnce(vencida)
+      .mockResolvedValueOnce({ ...vencida, estado: 'PENDIENTE', motivoCierre: null });
+
+    const r = await servicio.reabrirPorPagoTardio('sesion-1');
+
+    expect(r).toBe('activada');
+    expect(prisma.silla.updateMany).toHaveBeenCalledWith({
+      where: { id: 'silla-1', estado: 'LIBRE' },
+      data: { estado: 'PAGO_PENDIENTE' },
+    });
+    expect(prisma.sesion.updateMany).toHaveBeenCalledWith({
+      where: { id: 'sesion-1', estado: 'CANCELADA', motivoCierre: 'pago_no_recibido' },
+      data: { estado: 'PENDIENTE', finReal: null, motivoCierre: null },
+    });
+    expect(shelly.setRele).toHaveBeenCalledWith('dev-1', true, expect.any(Number));
+    expect(prisma.sesion.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ estado: 'ACTIVA' }) }),
+    );
+  });
+
+  it('sillón ocupado: devuelve ocupada y no toca nada', async () => {
+    const { servicio, prisma, shelly } = crearServicio();
+    prisma.sesion.findUnique.mockResolvedValue({
+      ...vencida,
+      silla: { ...vencida.silla, estado: 'EN_USO' },
+    });
+
+    expect(await servicio.reabrirPorPagoTardio('sesion-1')).toBe('ocupada');
+    expect(prisma.silla.updateMany).not.toHaveBeenCalled();
+    expect(shelly.setRele).not.toHaveBeenCalled();
+  });
+
+  it('sillón libre pero con gente en la cola: hace la fila (ocupada)', async () => {
+    const { servicio, prisma, shelly } = crearServicio();
+    prisma.sesion.findUnique.mockResolvedValue(vencida);
+    prisma.turno.count.mockResolvedValue(2);
+
+    expect(await servicio.reabrirPorPagoTardio('sesion-1')).toBe('ocupada');
+    expect(shelly.setRele).not.toHaveBeenCalled();
+  });
+
+  it('otro cliente reservó el sillón justo antes: ocupada', async () => {
+    const { servicio, prisma, shelly } = crearServicio();
+    prisma.sesion.findUnique.mockResolvedValue(vencida);
+    prisma.silla.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    expect(await servicio.reabrirPorPagoTardio('sesion-1')).toBe('ocupada');
+    expect(prisma.sesion.updateMany).not.toHaveBeenCalled();
+    expect(shelly.setRele).not.toHaveBeenCalled();
+  });
+
+  it('otra notificación ya la reabrió: devuelve el sillón y no aplica', async () => {
+    const { servicio, prisma, shelly } = crearServicio();
+    prisma.sesion.findUnique.mockResolvedValue(vencida);
+    prisma.sesion.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    expect(await servicio.reabrirPorPagoTardio('sesion-1')).toBe('no_aplica');
+    expect(prisma.silla.updateMany).toHaveBeenLastCalledWith({
+      where: { id: 'silla-1', estado: 'PAGO_PENDIENTE' },
+      data: { estado: 'LIBRE' },
+    });
+    expect(shelly.setRele).not.toHaveBeenCalled();
+  });
+
+  it('pasado el margen de atraso: no aplica (revisión manual)', async () => {
+    const { servicio, prisma } = crearServicio();
+    prisma.sesion.findUnique.mockResolvedValue({
+      ...vencida,
+      creadaEn: new Date(Date.now() - (MAX_ATRASO_PAGO_MIN + 1) * 60_000),
+    });
+
+    expect(await servicio.reabrirPorPagoTardio('sesion-1')).toBe('no_aplica');
+    expect(prisma.silla.updateMany).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['cerrada por otra causa', { motivoCierre: 'parada_de_emergencia' }],
+    ['activación manual', { esManual: true }],
+    ['sesión que no está cancelada', { estado: 'COMPLETADA', motivoCierre: 'tiempo_cumplido' }],
+  ])('%s: no aplica', async (_caso, cambios) => {
+    const { servicio, prisma } = crearServicio();
+    prisma.sesion.findUnique.mockResolvedValue({ ...vencida, ...cambios });
+
+    expect(await servicio.reabrirPorPagoTardio('sesion-1')).toBe('no_aplica');
+    expect(prisma.silla.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('estadoPublico informa el turno de la cola cuando el pago tardío quedó esperando', async () => {
+    const { servicio, prisma } = crearServicio();
+    prisma.sesion.findUnique.mockResolvedValue(vencida);
+    prisma.turno.findUnique.mockResolvedValue({ id: 'turno-9' });
+
+    const estado = await servicio.estadoPublico('sesion-1');
+
+    expect(prisma.turno.findUnique).toHaveBeenCalledWith({
+      where: { externalReference: 'tardio:sesion-1' },
+      select: { id: true },
+    });
+    expect(estado.turnoPagoTardioId).toBe('turno-9');
   });
 });

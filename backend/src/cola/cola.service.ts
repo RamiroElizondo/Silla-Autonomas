@@ -22,7 +22,11 @@ import { CreditosService } from '../creditos/creditos.service';
 import { FallosCanjeService } from '../creditos/fallos-canje.service';
 import { MercadoPagoService } from '../mercadopago/mercadopago.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { SesionesService, tiemposDeSilla } from '../sesiones/sesiones.service';
+import {
+  PREFIJO_TURNO_PAGO_TARDIO,
+  SesionesService,
+  tiemposDeSilla,
+} from '../sesiones/sesiones.service';
 import { calcularReloj, FaseReloj } from '../sesiones/reloj.util';
 import { HeartbeatService } from '../shelly/heartbeat.service';
 import { opcionDe } from '../sillas/opciones.util';
@@ -606,6 +610,56 @@ export class ColaService implements OnApplicationBootstrap {
           }
         : null,
     };
+  }
+
+  // ── Pago tardío con el sillón ocupado → EN_COLA ────────────────
+
+  /**
+   * El pago de una reserva directa llegó después de que venciera y el
+   * sillón ya está ocupado (o hay gente esperando): el cliente entra a la
+   * cola como cualquier pago con el sillón ocupado, al final de la fila
+   * según el momento en que se aprobó. Idempotente: el turno se identifica
+   * por la sesión de origen, así que una segunda notificación devuelve el
+   * mismo turno.
+   */
+  async encolarPagoTardio(sesionId: string) {
+    const externalReference = `${PREFIJO_TURNO_PAGO_TARDIO}${sesionId}`;
+    const existente = await this.prisma.turno.findUnique({ where: { externalReference } });
+    if (existente) return { turnoId: existente.id, codigo: existente.codigo };
+
+    const sesion = await this.prisma.sesion.findUnique({ where: { id: sesionId } });
+    if (!sesion) throw new NotFoundException('Sesión no encontrada');
+
+    const codigo = await this.generarCodigoUnico();
+    let turno;
+    try {
+      turno = await this.prisma.turno.create({
+        data: {
+          externalReference,
+          monto: sesion.monto,
+          duracionMin: sesion.duracionMin,
+          opcion: sesion.opcion,
+          ipHash: sesion.ipHash,
+          estado: 'EN_COLA',
+          codigo,
+          pagadoEn: new Date(),
+        },
+      });
+    } catch (e) {
+      // Dos notificaciones simultáneas del mismo pago: la otra ya lo creó.
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
+        const otro = await this.prisma.turno.findUnique({ where: { externalReference } });
+        if (otro) return { turnoId: otro.id, codigo: otro.codigo };
+      }
+      throw e;
+    }
+    this.invalidarCacheResumen(); // el turno nace directo en EN_COLA
+
+    this.logger.warn(
+      `Sesión ${sesionId}: pago tardío con el sillón ocupado → turno ${turno.id} (${codigo})`,
+    );
+    await this.intentarAsignar();
+    return { turnoId: turno.id, codigo };
   }
 
   // ── Canje de créditos ──────────────────────────────────────────

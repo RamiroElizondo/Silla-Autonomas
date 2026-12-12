@@ -140,7 +140,9 @@ const BTN_PELIGRO = `${BTN_BASE} border-brand-borde text-brand-ink hover:bg-bran
 const BTN_SUAVE = `${BTN_BASE} border-transparent text-tinta-muted hover:bg-panal`;
 
 function formatoFecha(iso: string) {
+  // Siempre en hora del local, no del navegador de quien abre el panel.
   return new Date(iso).toLocaleString("es-AR", {
+    timeZone: "America/Argentina/San_Juan",
     day: "2-digit",
     month: "2-digit",
     hour: "2-digit",

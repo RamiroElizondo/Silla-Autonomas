@@ -145,7 +145,7 @@ export function iniciarCheckout(
  * estos parámetros: consulta el paymentId directamente a Mercado Pago.
  */
 export function confirmarPagoRetorno(sillaId: string, paymentId: string) {
-  return request<{ ok: boolean }>(`/sillas/${sillaId}/confirmar-pago`, {
+  return request<{ ok: boolean; turnoId?: string }>(`/sillas/${sillaId}/confirmar-pago`, {
     method: "POST",
     body: JSON.stringify({ paymentId }),
   });

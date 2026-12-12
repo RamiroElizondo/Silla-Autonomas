@@ -18,6 +18,17 @@ import { calcularReloj } from './reloj.util';
 
 /** Minutos que se reserva la silla mientras el cliente paga. */
 export const TIMEOUT_PAGO_MIN = 3;
+/**
+ * Pago tardío: Mercado Pago a veces confirma el pago después de que la
+ * reserva venció (el cliente ya estaba en el checkout cuando expiró, o el
+ * pago quedó "en proceso" un rato). Si el pago llega dentro de este margen
+ * contado desde que se creó la reserva, se lo trata como un pago normal
+ * recién llegado. Pasado el margen, queda para revisión manual: lo más
+ * probable es que el cliente ya no esté en el local.
+ */
+export const MAX_ATRASO_PAGO_MIN = 30;
+/** externalReference del turno que nace de un pago tardío con el sillón ocupado. */
+export const PREFIJO_TURNO_PAGO_TARDIO = 'tardio:';
 
 /**
  * Colchón del auto-off que se programa en la nube de Shelly (`toggle_after`)
@@ -1113,6 +1124,75 @@ export class SesionesService implements OnApplicationBootstrap {
     this.logger.log(`Sesión ${sesionId} expirada sin pago, silla liberada`);
   }
 
+  // ── Pago tardío: CANCELADA (pago_no_recibido) → ACTIVA ─────────
+
+  /**
+   * El pago de una reserva que ya había vencido por tiempo terminó
+   * aprobándose. Si el cliente pagó, está en el local: se lo trata como un
+   * pago recién llegado.
+   *
+   * - Sillón libre y nadie esperando en la cola → se reabre esta misma
+   *   sesión y se enciende (o queda ESPERANDO_ENERGIA si el Shelly no
+   *   responde, igual que un pago normal).
+   * - Sillón ocupado, o hay gente en la cola → `'ocupada'`: quien llama
+   *   (PagosService) lo anota en la cola, como un pago con el sillón ocupado.
+   * - No aplica (otra causa de cierre, manual, pasado el margen, o una
+   *   notificación concurrente ya la reabrió) → `'no_aplica'`, y el pago
+   *   sigue el camino de revisión manual.
+   */
+  async reabrirPorPagoTardio(
+    sesionId: string,
+  ): Promise<'activada' | 'ocupada' | 'no_aplica'> {
+    const sesion = await this.prisma.sesion.findUnique({
+      where: { id: sesionId },
+      include: { silla: true },
+    });
+    if (
+      !sesion ||
+      sesion.esManual ||
+      sesion.estado !== 'CANCELADA' ||
+      sesion.motivoCierre !== 'pago_no_recibido'
+    ) {
+      return 'no_aplica';
+    }
+    if (Date.now() - sesion.creadaEn.getTime() > MAX_ATRASO_PAGO_MIN * 60_000) {
+      return 'no_aplica';
+    }
+
+    // Si hay gente en la cola, el sillón que se libere es de ellos: este
+    // cliente pagó después, así que hace la fila como cualquiera.
+    const enCola = await this.prisma.turno.count({ where: { estado: 'EN_COLA' } });
+    if (enCola > 0 || sesion.silla.estado !== 'LIBRE') return 'ocupada';
+
+    const reservada = await this.prisma.silla.updateMany({
+      where: { id: sesion.sillaId, estado: 'LIBRE' },
+      data: { estado: 'PAGO_PENDIENTE' },
+    });
+    if (reservada.count === 0) return 'ocupada'; // otro cliente se lo ganó recién
+    this.sillas.invalidarCache(sesion.sillaId);
+
+    const reabierta = await this.prisma.sesion.updateMany({
+      where: { id: sesionId, estado: 'CANCELADA', motivoCierre: 'pago_no_recibido' },
+      data: { estado: 'PENDIENTE', finReal: null, motivoCierre: null },
+    });
+    if (reabierta.count === 0) {
+      // Otra notificación del mismo pago ya la reabrió: devolvemos el sillón.
+      await this.prisma.silla.updateMany({
+        where: { id: sesion.sillaId, estado: 'PAGO_PENDIENTE' },
+        data: { estado: 'LIBRE' },
+      });
+      this.sillas.invalidarCache(sesion.sillaId);
+      return 'no_aplica';
+    }
+    this.invalidarCache(sesionId);
+
+    this.logger.warn(
+      `Sesión ${sesionId}: pago tardío, se reabre y se enciende ${sesion.silla.nombre}`,
+    );
+    await this.activarSesion(sesionId);
+    return 'activada';
+  }
+
   // ── Consulta pública ──────────────────────────────────────────
 
   /**
@@ -1157,6 +1237,16 @@ export class SesionesService implements OnApplicationBootstrap {
 
     const credito = await this.creditos.porSesion(sesionId);
 
+    // Pago tardío con el sillón ocupado: el cliente quedó en la cola. La
+    // pantalla de éxito lo usa para mandarlo a seguir su turno.
+    const turnoPagoTardio =
+      sesion.estado === 'CANCELADA'
+        ? await this.prisma.turno.findUnique({
+            where: { externalReference: `${PREFIJO_TURNO_PAGO_TARDIO}${sesionId}` },
+            select: { id: true },
+          })
+        : null;
+
     return {
       id: sesion.id,
       estado: sesion.estado,
@@ -1171,6 +1261,7 @@ export class SesionesService implements OnApplicationBootstrap {
       cortes: sesion.cortes,
       segundosCompensados: sesion.segundosCompensados,
       motivoCierre: sesion.motivoCierre,
+      turnoPagoTardioId: turnoPagoTardio?.id ?? null,
       credito: credito
         ? {
             codigo: credito.codigo,

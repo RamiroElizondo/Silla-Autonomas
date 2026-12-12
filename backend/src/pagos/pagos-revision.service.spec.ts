@@ -13,6 +13,8 @@ function crearServicio(overrides: {
   activarSesion?: jest.Mock;
   procesarPagoAprobado?: jest.Mock;
   emitirCredito?: jest.Mock;
+  reabrirPorPagoTardio?: jest.Mock;
+  encolarPagoTardio?: jest.Mock;
 } = {}) {
   const prisma: any = {
     pago: {
@@ -40,10 +42,15 @@ function crearServicio(overrides: {
   const mp: any = { obtenerPago: jest.fn() };
   const sesiones: any = {
     activarSesion: overrides.activarSesion ?? jest.fn().mockResolvedValue(undefined),
+    reabrirPorPagoTardio:
+      overrides.reabrirPorPagoTardio ?? jest.fn().mockResolvedValue('no_aplica'),
   };
   const sillas: any = {};
   const cola: any = {
     procesarPagoAprobado: overrides.procesarPagoAprobado ?? jest.fn().mockResolvedValue(undefined),
+    encolarPagoTardio:
+      overrides.encolarPagoTardio ??
+      jest.fn().mockResolvedValue({ turnoId: 'turno-tardio', codigo: 'ABC-1234' }),
   };
   const turnstile: any = {};
   const ipHash: any = {};
@@ -466,5 +473,72 @@ describe('PagosService.listarPagosParaRevision (Bloque B)', () => {
         orderBy: { recibidoEn: 'desc' },
       }),
     );
+  });
+});
+
+describe('PagosService — pago tardío (MP confirma después de vencer la reserva)', () => {
+  const pagoAprobado = {
+    id: 1,
+    status: 'approved',
+    transaction_amount: 1000,
+    currency_id: 'ARS',
+    external_reference: 'ref-1',
+  };
+
+  it('sillón libre: se reabre la sesión y NO queda para revisión', async () => {
+    const reabrirPorPagoTardio = jest.fn().mockResolvedValue('activada');
+    const { servicio, prisma, mp, cola } = crearServicio({
+      sesion: { findUnique: jest.fn().mockResolvedValue(SESION_BASE) },
+      activarSesion: jest.fn().mockRejectedValue(new ConflictException('CANCELADA')),
+      reabrirPorPagoTardio,
+    });
+    mp.obtenerPago.mockResolvedValue(pagoAprobado);
+
+    const s = silenciarLogger();
+    await servicio.procesarNotificacionPago('pay-1', {});
+    s.restore();
+
+    expect(reabrirPorPagoTardio).toHaveBeenCalledWith('sesion-1');
+    expect(cola.encolarPagoTardio).not.toHaveBeenCalled();
+    expect(prisma.pago.update).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ requiereRevision: true }) }),
+    );
+  });
+
+  it('sillón ocupado: entra en la cola y NO queda para revisión', async () => {
+    const { servicio, prisma, mp, cola } = crearServicio({
+      sesion: { findUnique: jest.fn().mockResolvedValue(SESION_BASE) },
+      activarSesion: jest.fn().mockRejectedValue(new ConflictException('CANCELADA')),
+      reabrirPorPagoTardio: jest.fn().mockResolvedValue('ocupada'),
+    });
+    mp.obtenerPago.mockResolvedValue(pagoAprobado);
+
+    const s = silenciarLogger();
+    await servicio.procesarNotificacionPago('pay-1', {});
+    s.restore();
+
+    expect(cola.encolarPagoTardio).toHaveBeenCalledWith('sesion-1');
+    expect(prisma.pago.update).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ requiereRevision: true }) }),
+    );
+  });
+
+  it('si encolar falla, cae en revisión manual en vez de perder el pago', async () => {
+    const { servicio, prisma, mp } = crearServicio({
+      sesion: { findUnique: jest.fn().mockResolvedValue(SESION_BASE) },
+      activarSesion: jest.fn().mockRejectedValue(new ConflictException('CANCELADA')),
+      reabrirPorPagoTardio: jest.fn().mockResolvedValue('ocupada'),
+      encolarPagoTardio: jest.fn().mockRejectedValue(new Error('db caída')),
+    });
+    mp.obtenerPago.mockResolvedValue(pagoAprobado);
+
+    const s = silenciarLogger();
+    await servicio.procesarNotificacionPago('pay-1', {});
+    s.restore();
+
+    expect(prisma.pago.update).toHaveBeenCalledWith({
+      where: { paymentIdMp: 'pay-1' },
+      data: { requiereRevision: true, motivoRevision: 'sesion_no_pendiente' },
+    });
   });
 });

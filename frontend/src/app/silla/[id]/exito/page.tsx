@@ -2,6 +2,7 @@
 
 import { use, useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { AvisoCorte } from "@/components/AvisoCorte";
 import { AvisoFaseSilla } from "@/components/AvisoFaseSilla";
 import { SesionEnCurso } from "@/components/SesionEnCurso";
@@ -17,6 +18,7 @@ export default function Exito({
   params: Promise<{ id: string }>;
 }) {
   const { id } = use(params);
+  const router = useRouter();
   const [errorConfirmacion, setErrorConfirmacion] = useState<string | null>(null);
   const [sesionId, setSesionId] = useState<string | null>(null);
 
@@ -60,17 +62,28 @@ export default function Exito({
     }
 
     let vigente = true;
-    confirmarPagoRetorno(id, paymentId).catch((error) => {
-      if (vigente) {
-        setErrorConfirmacion(
-          error instanceof Error ? error.message : "No se pudo verificar el pago.",
-        );
-      }
-    });
+    confirmarPagoRetorno(id, paymentId)
+      .then((r) => {
+        // Pago tardío con el sillón ocupado: quedó en la cola.
+        if (vigente && r.turnoId) router.replace(`/cola/${r.turnoId}`);
+      })
+      .catch((error) => {
+        if (vigente) {
+          setErrorConfirmacion(
+            error instanceof Error ? error.message : "No se pudo verificar el pago.",
+          );
+        }
+      });
     return () => {
       vigente = false;
     };
-  }, [id]);
+  }, [id, router]);
+
+  // Mercado Pago confirmó tarde y el sillón estaba ocupado: el cliente
+  // quedó anotado en la cola. Lo mandamos a seguir su turno.
+  useEffect(() => {
+    if (sesion?.turnoPagoTardioId) router.replace(`/cola/${sesion.turnoPagoTardioId}`);
+  }, [sesion?.turnoPagoTardioId, router]);
 
   // La sesión terminó: dejamos de arrastrar su id para el próximo escaneo.
   useEffect(() => {

@@ -22,7 +22,7 @@ import {
   type PagoMP,
 } from '../mercadopago/mercadopago.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { SesionesService } from '../sesiones/sesiones.service';
+import { PREFIJO_TURNO_PAGO_TARDIO, SesionesService } from '../sesiones/sesiones.service';
 import { SillasService } from '../sillas/sillas.service';
 import { AccionResolucion, ResolverPagoDto } from './dto/resolver-pago.dto';
 
@@ -185,6 +185,12 @@ export class PagosService {
       select: { estado: true },
     });
     if (estado?.estado !== 'ACTIVA') {
+      // Pago tardío con el sillón ocupado: quedó en la cola.
+      const turno = await this.prisma.turno.findUnique({
+        where: { externalReference: `${PREFIJO_TURNO_PAGO_TARDIO}${sesion.id}` },
+        select: { id: true },
+      });
+      if (turno) return { ok: true, turnoId: turno.id };
       throw new ConflictException(
         'El pago fue aprobado, pero la reserva ya venció. Avisá al encargado.',
       );
@@ -403,11 +409,15 @@ export class PagosService {
       this.logger.log(`Pago ${paymentId} aprobado → sesión ${sesion.id} activada`);
     } catch (e) {
       if (e instanceof ConflictException) {
-        // La sesión ya no estaba PENDIENTE (se canceló por timeout, por el
-        // endpoint de cancelación, o la silla ya se liberó). El pago quedó
-        // igual registrado como APROBADO en la tabla `pagos` para auditoría
-        // y marcado para revisión manual (probable reembolso) porque el
-        // cliente pagó pero no se le encendió la silla.
+        // La sesión ya no estaba PENDIENTE. El caso común es que Mercado Pago
+        // confirmó el pago después de que la reserva venciera: si el cliente
+        // pagó, está en el local, así que se lo atiende como a un pago recién
+        // llegado (sillón libre → se enciende; ocupado → a la cola).
+        if (await this.atenderPagoTardio(paymentId, sesion.id)) return;
+
+        // Cualquier otro caso (otra causa de cierre, pasado el margen): el
+        // pago quedó registrado como APROBADO para auditoría y se marca para
+        // revisión manual (probable vale o reembolso).
         await this.marcarParaRevision(paymentId, 'sesion_no_pendiente');
         this.logger.error(
           `Pago ${paymentId} aprobado pero la sesión ${sesion.id} ya no estaba pendiente ` +
@@ -416,6 +426,33 @@ export class PagosService {
         return;
       }
       throw e;
+    }
+  }
+
+  /**
+   * Pago aprobado de una reserva que ya había vencido por tiempo. Devuelve
+   * true si quedó atendido (sillón encendido o cliente en la cola). Ante
+   * cualquier error devuelve false: el pago cae en revisión manual, que es
+   * el comportamiento seguro de antes.
+   */
+  private async atenderPagoTardio(paymentId: string, sesionId: string): Promise<boolean> {
+    try {
+      const resultado = await this.sesiones.reabrirPorPagoTardio(sesionId);
+      if (resultado === 'activada') {
+        this.logger.warn(`Pago tardío ${paymentId} → sesión ${sesionId} reabierta y activada`);
+        return true;
+      }
+      if (resultado === 'ocupada') {
+        const { turnoId, codigo } = await this.cola.encolarPagoTardio(sesionId);
+        this.logger.warn(
+          `Pago tardío ${paymentId} con el sillón ocupado → turno ${turnoId} (${codigo}) en cola`,
+        );
+        return true;
+      }
+      return false;
+    } catch (e) {
+      this.logger.error(`Pago tardío ${paymentId}: no se pudo atender automáticamente: ${e}`);
+      return false;
     }
   }
 
