@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { MAX_PENDIENTES_POR_IP } from '../common/throttle.config';
 import { PagosService } from './pagos.service';
 
 function crearServicio(
@@ -111,9 +112,9 @@ describe('PagosService.iniciarCheckout — Turnstile y tope por IP (Hallazgo ALT
     expect(mp.crearPreferencia).not.toHaveBeenCalled();
   });
 
-  it('con 3 reservas pendientes ya en esa IP (el tope), la 4.ª se rechaza con 429', async () => {
+  it('con el tope de reservas pendientes ya alcanzado en esa IP, la siguiente se rechaza con 429', async () => {
     const { servicio, sesiones, mp } = crearServicio({
-      pendientesPorHash: { 'hash:1.2.3.4': 3 },
+      pendientesPorHash: { 'hash:1.2.3.4': MAX_PENDIENTES_POR_IP },
     });
 
     await expect(
@@ -126,7 +127,7 @@ describe('PagosService.iniciarCheckout — Turnstile y tope por IP (Hallazgo ALT
 
   it('una IP distinta con cupo libre no se ve afectada por el tope de otra', async () => {
     const { servicio, sesiones } = crearServicio({
-      pendientesPorHash: { 'hash:1.2.3.4': 3 },
+      pendientesPorHash: { 'hash:1.2.3.4': MAX_PENDIENTES_POR_IP },
     });
 
     await servicio.iniciarCheckout('silla-1', undefined, 'token-ok', '9.9.9.9');
@@ -136,7 +137,7 @@ describe('PagosService.iniciarCheckout — Turnstile y tope por IP (Hallazgo ALT
 
   it('con Turnstile ok y cupo libre, reserva y crea la preferencia normalmente', async () => {
     const { servicio, sesiones, mp } = crearServicio({
-      pendientesPorHash: { 'hash:1.2.3.4': 2 },
+      pendientesPorHash: { 'hash:1.2.3.4': MAX_PENDIENTES_POR_IP - 1 },
     });
 
     const resultado = await servicio.iniciarCheckout('silla-1', undefined, 'token-ok', '1.2.3.4');

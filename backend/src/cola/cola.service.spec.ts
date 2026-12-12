@@ -5,6 +5,7 @@ import {
   NotFoundException,
   Logger,
 } from '@nestjs/common';
+import { MAX_PENDIENTES_POR_IP } from '../common/throttle.config';
 import { ColaService, TIMEOUT_PAGO_TURNO_MIN } from './cola.service';
 
 function crearServicio(
@@ -119,7 +120,7 @@ describe('ColaService.unirse — Turnstile y tope por IP (Hallazgo ALTO 2)', () 
 
   it('con el tope de pendientes alcanzado para esa IP, rechaza con 429', async () => {
     const { servicio, prisma } = crearServicio({
-      pendientesPorHash: { 'hash:1.2.3.4': 3 },
+      pendientesPorHash: { 'hash:1.2.3.4': MAX_PENDIENTES_POR_IP },
     });
 
     await expect(
