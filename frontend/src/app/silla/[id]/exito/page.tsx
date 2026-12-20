@@ -5,12 +5,20 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AvisoCorte } from "@/components/AvisoCorte";
 import { AvisoFaseSilla } from "@/components/AvisoFaseSilla";
+import { CartelFinSesion } from "@/components/CartelFinSesion";
 import { SesionEnCurso } from "@/components/SesionEnCurso";
 import { TarjetaCredito } from "@/components/TarjetaCredito";
 import { formatearTimer, useEstadoSilla } from "@/hooks/useEstadoSilla";
 import { formatearDevuelto, useEstadoSesion } from "@/hooks/useEstadoSesion";
+import { useAudioDesbloqueado, useAvisoFinSesion } from "@/hooks/useAvisoFinSesion";
+import { useWakeLock } from "@/hooks/useWakeLock";
 import { confirmarPagoRetorno, confirmarSesion } from "@/lib/api";
+import { desbloquearAudio } from "@/lib/audioAviso";
+import { mantenerPantallaEncendida } from "@/lib/avisoFin";
 import { olvidarSesionActiva, recordarSesionActiva } from "@/lib/sesionActiva";
+
+/** Cuánto se ve el encabezado de "pago confirmado / encendido" una vez que arrancó. */
+const SEGUNDOS_ENCABEZADO = 5;
 
 export default function Exito({
   params,
@@ -39,6 +47,11 @@ export default function Exito({
     sesionId,
     3000,
   );
+  // Pantalla encendida mientras el sillón está encendido para este cliente,
+  // y aviso (sonido + vibración + cartel) cuando termina el masaje.
+  useWakeLock(mantenerPantallaEncendida(sesion?.estado));
+  const { cartelVisible, cerrarCartel } = useAvisoFinSesion(sesion);
+  const sonidoHabilitado = useAudioDesbloqueado();
   const [confirmando, setConfirmando] = useState(false);
   const [errorSentarse, setErrorSentarse] = useState<string | null>(null);
   // Respaldo para cuando no tenemos el id (ej. el cliente abrió el link de
@@ -147,6 +160,18 @@ export default function Exito({
     enSalida ||
     activaSinSesion;
   const cargandoSesion = Boolean(sesionId) && !sesion && !errorConfirmacion;
+
+  // Con el masaje en curso, el encabezado ("¡Pago confirmado!" y "Tu sillón
+  // está encendido. Disfrutá.") se ve unos segundos y se oculta: así el reloj,
+  // "Reservar otro turno" y "Avisame cuando termine" quedan a la vista sin
+  // scrollear. Si después termina o se corta, el título vuelve a aparecer.
+  const [encabezadoVencido, setEncabezadoVencido] = useState(false);
+  useEffect(() => {
+    if (!enCurso) return;
+    const t = setTimeout(() => setEncabezadoVencido(true), SEGUNDOS_ENCABEZADO * 1000);
+    return () => clearTimeout(t);
+  }, [enCurso]);
+  const mostrarEncabezado = !(enCurso && encabezadoVencido);
   const mostrarVolver = !enTurno && !cargandoSesion;
 
   const timer = sesion ? segundos : segundosSilla;
@@ -154,29 +179,31 @@ export default function Exito({
 
   return (
     <main className="mx-auto flex min-h-dvh max-w-md flex-col items-center justify-center px-6 py-10 text-center">
-      <div className="flex h-16 w-16 items-center justify-center rounded-full bg-salvia-claro">
-        {cancelada ? (
-          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path
-              d="M9 6v12M15 6v12"
-              stroke="#46543C"
-              strokeWidth="2.5"
-              strokeLinecap="round"
-            />
-          </svg>
-        ) : (
-          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path
-              d="M5 13l4 4L19 7"
-              stroke="#46543C"
-              strokeWidth="2.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-        )}
-      </div>
-      {titulo && <h1 className="mt-5 text-2xl font-medium">{titulo}</h1>}
+      {mostrarEncabezado && (
+        <div className="flex h-16 w-16 items-center justify-center rounded-full bg-salvia-claro">
+          {cancelada ? (
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path
+                d="M9 6v12M15 6v12"
+                stroke="#46543C"
+                strokeWidth="2.5"
+                strokeLinecap="round"
+              />
+            </svg>
+          ) : (
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path
+                d="M5 13l4 4L19 7"
+                stroke="#46543C"
+                strokeWidth="2.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          )}
+        </div>
+      )}
+      {mostrarEncabezado && titulo && <h1 className="mt-5 text-2xl font-medium">{titulo}</h1>}
 
       {esperandoConfirmacion && (
         <>
@@ -219,11 +246,41 @@ export default function Exito({
           totalSegundos={total}
           fase={sesion ? sesion.fase : faseSilla}
           hrefOtroTurno={`/silla/${id}?nuevo=1`}
+          mostrarEncendido={mostrarEncabezado}
+          accion={
+            // Quien no pasó por "Ya estoy, confirmar" en esta pestaña (recargó,
+            // o Mercado Pago lo devolvió a otra) todavía no habilitó el sonido.
+            enCurso && (
+              <div className="mt-3 w-full">
+                {sonidoHabilitado ? (
+                  <p className="rounded-xl bg-panal px-4 py-3.5 text-center text-[13px] text-tinta-suave">
+                    Te avisamos con un sonido cuando termine. Dejá esta página abierta.
+                  </p>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={desbloquearAudio}
+                    className="w-full rounded-xl bg-brand-strong py-3.5 text-[15px] font-medium text-white transition hover:bg-brand-hover"
+                  >
+                    Avisame cuando termine
+                  </button>
+                )}
+              </div>
+            )
+          }
           nota={
             sesion && sesion.segundosCompensados > 0
               ? `Hubo ${sesion.cortes === 1 ? "un corte de luz" : `${sesion.cortes} cortes de luz`}: te devolvimos ${formatearDevuelto(sesion.segundosCompensados)}`
               : undefined
           }
+        />
+      )}
+
+      {cartelVisible && enSalida && (
+        <CartelFinSesion
+          fase={sesion?.fase}
+          segundosSalida={segundosSalida}
+          onCerrar={cerrarCartel}
         />
       )}
 

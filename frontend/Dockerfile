@@ -21,6 +21,8 @@ ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 \
 # node_modules completo ni devDependencies). Los estáticos van aparte.
 COPY --from=build --chown=node:node /app/.next/standalone ./
 COPY --from=build --chown=node:node /app/.next/static ./.next/static
+# public/ tampoco entra en el standalone (ej. public/sonidos/fin-sesion.mp3).
+COPY --from=build --chown=node:node /app/public ./public
 USER node
 EXPOSE 3003
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \

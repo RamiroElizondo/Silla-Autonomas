@@ -1,4 +1,5 @@
 import Link from "next/link";
+import type { ReactNode } from "react";
 import type { FaseTurno } from "@/lib/tipos";
 import { formatearTimer } from "@/hooks/useEstadoSilla";
 import { AvisoFaseSilla } from "./AvisoFaseSilla";
@@ -17,6 +18,8 @@ export function SesionEnCurso({
   fase,
   nota,
   hrefOtroTurno,
+  mostrarEncendido = true,
+  accion,
 }: {
   sillaNombre: string | null | undefined;
   segundos: number | null;
@@ -26,13 +29,21 @@ export function SesionEnCurso({
   nota?: string;
   /** Si viene, muestra el botón para reservar otro turno (acompañante). */
   hrefOtroTurno?: string;
+  /** Línea "Tu sillón está encendido. Disfrutá." (la página puede ocultarla a los segundos). */
+  mostrarEncendido?: boolean;
+  /** Va debajo de "Reservar otro turno" (ej. el botón "Avisame cuando termine"). */
+  accion?: ReactNode;
 }) {
   return (
     <>
-      <p className="mt-3 text-lg font-medium text-tinta">
-        {sillaNombre ?? "Tu sillón"} está encendido. Disfrutá.
-      </p>
-      <div className="mt-6 w-full rounded-2xl border border-borde bg-marfil p-7 text-center">
+      {mostrarEncendido && (
+        <p className="mt-3 text-lg font-medium text-tinta">
+          {sillaNombre ?? "Tu sillón"} está encendido. Disfrutá.
+        </p>
+      )}
+      <div
+        className={`${mostrarEncendido ? "mt-6" : ""} w-full rounded-2xl border border-borde bg-marfil p-7 text-center`}
+      >
         <p className="text-[13px] text-tinta-muted">Tiempo restante</p>
         <p className="mt-2 text-[52px] font-medium leading-none tabular-nums">
           {formatearTimer(segundos)}
@@ -52,6 +63,7 @@ export function SesionEnCurso({
           ¿Venís acompañado? Reservar otro turno
         </Link>
       )}
+      {accion}
       <AvisoFaseSilla fase={fase} />
     </>
   );
