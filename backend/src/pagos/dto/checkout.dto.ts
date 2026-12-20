@@ -1,4 +1,4 @@
-import { IsIn, IsInt, IsOptional, IsString, IsUrl, MaxLength } from 'class-validator';
+import { IsIn, IsInt, IsOptional, IsString, IsUrl, IsUUID, MaxLength } from 'class-validator';
 import { OPCIONES_VALIDAS } from '../../sillas/opciones.util';
 
 /**
@@ -29,4 +29,15 @@ export class CheckoutDto {
   @IsInt()
   @IsIn([...OPCIONES_VALIDAS])
   opcion?: number;
+
+  /**
+   * Reserva propia de este mismo teléfono que quedó esperando pago en este
+   * sillón (el cliente abrió Mercado Pago y volvió sin pagar ni pasar por
+   * /fracaso). Si sigue PENDIENTE y es de este sillón, se libera y se crea la
+   * nueva: sin esto, su propia reserva abandonada le bloqueaba el sillón 3
+   * minutos y la landing lo mandaba a la cola (incidente 20/12).
+   */
+  @IsOptional()
+  @IsUUID()
+  reemplazarSesionId?: string;
 }

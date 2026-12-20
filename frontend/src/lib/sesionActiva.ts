@@ -6,6 +6,7 @@ import {
   evaluarTurno,
   parsearGuardadas,
   quitarReserva,
+  sesionesGuardadasDeSilla,
   sillaDeOrigen,
   type Evaluacion,
   type ReservaGuardada,
@@ -124,4 +125,21 @@ export async function reservasParaSilla(
   } catch {
     return { redirigir: null, otras: [] };
   }
+}
+
+/**
+ * Id de una reserva de este teléfono en `sillaId` que sigue esperando pago
+ * (PENDIENTE en el backend), o null. Con ella la landing le deja volver a
+ * pagar el sillón en vez de verlo "reservado" por él mismo.
+ */
+export async function reservaPendientePropia(sillaId: string): Promise<string | null> {
+  for (const id of sesionesGuardadasDeSilla(leer(), sillaId)) {
+    try {
+      const sesion = await obtenerEstadoSesion(id);
+      if (sesion.estado === "PENDIENTE") return id;
+    } catch {
+      // sesión que ya no existe o error de red: probamos la siguiente
+    }
+  }
+  return null;
 }

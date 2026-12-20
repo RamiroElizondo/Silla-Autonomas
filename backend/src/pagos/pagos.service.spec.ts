@@ -135,6 +135,20 @@ describe('PagosService.iniciarCheckout — Turnstile y tope por IP (Hallazgo ALT
     expect(sesiones.crearSesionPendiente).toHaveBeenCalled();
   });
 
+  it('pasa reemplazarSesionId a la reserva: el mismo teléfono retoma su pago abandonado (incidente 20/12)', async () => {
+    const { servicio, sesiones } = crearServicio({ pendientesPorHash: {} });
+
+    await servicio.iniciarCheckout('silla-1', undefined, 'token-ok', '1.2.3.4', 1, 'sesion-previa');
+
+    expect(sesiones.crearSesionPendiente).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.any(String),
+      'hash:1.2.3.4',
+      1,
+      'sesion-previa',
+    );
+  });
+
   it('con Turnstile ok y cupo libre, reserva y crea la preferencia normalmente', async () => {
     const { servicio, sesiones, mp } = crearServicio({
       pendientesPorHash: { 'hash:1.2.3.4': MAX_PENDIENTES_POR_IP - 1 },

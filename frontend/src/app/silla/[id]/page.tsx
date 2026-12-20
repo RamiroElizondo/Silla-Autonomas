@@ -10,8 +10,13 @@ import { TurnstileWidget } from "@/components/TurnstileWidget";
 import { formatearTimer, useEstadoSilla } from "@/hooks/useEstadoSilla";
 import { iniciarCheckout, obtenerResumenCola, unirseCola } from "@/lib/api";
 import { debeSondearAhora } from "@/lib/polling";
-import type { ReservaViva } from "@/lib/reservas";
-import { recordarSesionActiva, recordarTurno, reservasParaSilla } from "@/lib/sesionActiva";
+import { puedePagarSilla, type ReservaViva } from "@/lib/reservas";
+import {
+  recordarSesionActiva,
+  recordarTurno,
+  reservaPendientePropia,
+  reservasParaSilla,
+} from "@/lib/sesionActiva";
 import type { ColaResumen, NumeroOpcion } from "@/lib/tipos";
 
 const TURNSTILE_REQUERIDO = Boolean(process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY);
@@ -63,11 +68,38 @@ export default function LandingSilla({
     };
   }, [id, router]);
 
-  const ocupada = estado && estado.estado !== "LIBRE" && estado.estado !== "FUERA_DE_SERVICIO";
+  // Reserva de este mismo teléfono que quedó esperando pago en este sillón
+  // (abrió Mercado Pago y volvió sin pagar). Incidente 20/12: el cliente vio
+  // "reservado" por su propio intento, pagó la cola y se le venció el turno.
+  const [pendientePropia, setPendientePropia] = useState<string | null>(null);
+  const estadoSilla = estado?.estado;
+  useEffect(() => {
+    if (estadoSilla !== "PAGO_PENDIENTE") {
+      setPendientePropia(null);
+      return;
+    }
+    let vigente = true;
+    reservaPendientePropia(id).then((sid) => {
+      if (vigente) setPendientePropia(sid);
+    });
+    return () => {
+      vigente = false;
+    };
+  }, [estadoSilla, id]);
+
   // Sin energía la silla figura libre en la base pero no puede encender. No
   // ofrecemos pagarla: cobrar y no poder entregar es peor que no vender.
   const sinEnergia = estado?.sinEnergia === true && estado.estado !== "FUERA_DE_SERVICIO";
-  const sePuedePagarAca = estado?.estado === "LIBRE" && !sinEnergia;
+  const sePuedePagarAca = puedePagarSilla({
+    estado: estadoSilla,
+    sinEnergia,
+    reservaPendientePropia: pendientePropia,
+  });
+  const ocupada =
+    estado &&
+    estado.estado !== "LIBRE" &&
+    estado.estado !== "FUERA_DE_SERVICIO" &&
+    !sePuedePagarAca;
   const mostrarCola = Boolean(ocupada) || sinEnergia;
   const opcion: NumeroOpcion = opcionElegida ?? estado?.opcionPorDefecto ?? 2;
   const elegida = estado?.opciones.find((o) => o.opcion === opcion) ?? null;
@@ -112,7 +144,12 @@ export default function LandingSilla({
     setPagando(true);
     setErrorPago(null);
     try {
-      const { sesionId, initPoint } = await iniciarCheckout(id, turnstileToken, opcion);
+      const { sesionId, initPoint } = await iniciarCheckout(
+        id,
+        turnstileToken,
+        opcion,
+        pendientePropia,
+      );
       // Lo guardamos para que /fracaso pueda liberar la silla al toque si
       // el cliente cancela, y para que /exito pueda seguir ESTA sesión
       // (cortes de luz, vales) y no el estado general de la silla.
@@ -215,6 +252,12 @@ export default function LandingSilla({
 
       {sePuedePagarAca && (
         <>
+          {pendientePropia && (
+            <div className="mt-6 rounded-xl bg-panal px-4 py-3.5 text-center text-[13px] text-tinta-suave">
+              Tenés un pago sin terminar en este sillón. Podés volver a pagarlo
+              acá: el sillón sigue guardado para vos.
+            </div>
+          )}
           <SelectorOpcion
             opciones={estado.opciones}
             seleccionada={opcion}
@@ -266,7 +309,8 @@ export default function LandingSilla({
       )}
 
       {(estado.estado === "PAGO_PENDIENTE" || estado.estado === "RESERVADA") &&
-        !sinEnergia && (
+        !sinEnergia &&
+        !sePuedePagarAca && (
           <div className="mt-6 rounded-2xl border border-borde bg-marfil p-6 text-center">
             <p className="text-[15px] font-medium">Este sillón está reservado</p>
             <p className="mt-2 text-sm text-tinta-muted">

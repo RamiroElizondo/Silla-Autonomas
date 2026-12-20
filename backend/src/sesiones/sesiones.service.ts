@@ -271,6 +271,7 @@ export class SesionesService implements OnApplicationBootstrap {
     externalReference: string,
     ipHash: string | null = null,
     opcion?: number,
+    reemplazarSesionId?: string,
   ) {
     // Antes que nada: no cobramos lo que no podemos entregar. Si el Shelly
     // no responde (corte en el local, WiFi caído), el cliente ni llega al
@@ -279,6 +280,15 @@ export class SesionesService implements OnApplicationBootstrap {
       throw new ConflictException(
         'El sillón está sin conexión en este momento. Probá en unos minutos.',
       );
+    }
+
+    // El mismo teléfono vuelve a pagar este sillón con una reserva suya que
+    // quedó esperando pago (abrió Mercado Pago y volvió sin pagar): la suya
+    // no puede bloquearle el sillón. Solo se libera si es de ESTE sillón y
+    // sigue PENDIENTE; el id es un UUID que solo conoce ese teléfono, mismo
+    // criterio que cancelar-pago.
+    if (reemplazarSesionId) {
+      await this.liberarReservaPropia(silla.id, reemplazarSesionId);
     }
 
     const reservada = await this.prisma.silla.updateMany({
@@ -304,6 +314,15 @@ export class SesionesService implements OnApplicationBootstrap {
     this.programar(sesion.id, limite, () => this.expirarPagoPendiente(sesion.id));
     this.logger.log(`Silla ${silla.nombre}: PAGO_PENDIENTE (sesión ${sesion.id})`);
     return sesion;
+  }
+
+  private async liberarReservaPropia(sillaId: string, sesionId: string) {
+    const previa = await this.prisma.sesion.findUnique({ where: { id: sesionId } });
+    if (!previa || previa.sillaId !== sillaId || previa.estado !== 'PENDIENTE') return;
+    // Mismo cierre que el timeout (pago_no_recibido): si ese pago abandonado
+    // igual se aprueba después, lo atiende el flujo de pago tardío.
+    await this.expirarPagoPendiente(sesionId);
+    this.logger.log(`Sesión ${sesionId} reemplazada por un nuevo intento de pago del mismo cliente`);
   }
 
   // ── PAGO_PENDIENTE → ESPERANDO_CONFIRMACION ──────────────────

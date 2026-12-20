@@ -64,6 +64,10 @@ function crearServicio(
       jest.fn().mockResolvedValue({ id: 'credito-1', codigo: 'LUZ-AAAA-BBBB', duracionMin: 10, prioridadDesde: new Date() }),
     vincularTurno: jest.fn().mockResolvedValue(undefined),
     porSesion: jest.fn().mockResolvedValue(null),
+    porTurno: jest.fn().mockResolvedValue(null),
+    emitir: jest.fn((p: any) =>
+      Promise.resolve({ id: 'vale-1', codigo: 'VALE-AAAA-BBBB', estado: 'DISPONIBLE', ...p }),
+    ),
   };
   const fallosCanje: any = {
     verificarNoBloqueado: jest.fn(),
@@ -819,6 +823,7 @@ describe('ColaService.expirarVentanaConfirmacion — ASIGNADO → CANCELADA (no 
 
   it('turno ASIGNADO vencido: lo cancela, libera la silla RESERVADA y reintenta asignar', async () => {
     const { servicio, prisma, sillas } = crearServicio();
+    prisma.turno.updateMany.mockResolvedValue({ count: 1 });
     prisma.turno.findUnique = jest
       .fn()
       .mockResolvedValue({ id: 'turno-1', estado: 'ASIGNADO', sillaId: 'silla-1' });
@@ -828,8 +833,8 @@ describe('ColaService.expirarVentanaConfirmacion — ASIGNADO → CANCELADA (no 
 
     await (servicio as any).expirarVentanaConfirmacion('turno-1');
 
-    expect(prisma.turno.update).toHaveBeenCalledWith({
-      where: { id: 'turno-1' },
+    expect(prisma.turno.updateMany).toHaveBeenCalledWith({
+      where: { id: 'turno-1', estado: 'ASIGNADO' },
       data: expect.objectContaining({ estado: 'CANCELADA', motivoCierre: 'no_confirmo_a_tiempo' }),
     });
     expect(prisma.silla.updateMany).toHaveBeenCalledWith({
@@ -844,6 +849,7 @@ describe('ColaService.expirarVentanaConfirmacion — ASIGNADO → CANCELADA (no 
 
   it('turno ASIGNADO sin sillaId (caso defensivo): cancela el turno sin tocar sillas', async () => {
     const { servicio, prisma } = crearServicio();
+    prisma.turno.updateMany.mockResolvedValue({ count: 1 });
     prisma.turno.findUnique = jest
       .fn()
       .mockResolvedValue({ id: 'turno-1', estado: 'ASIGNADO', sillaId: null });
@@ -853,6 +859,165 @@ describe('ColaService.expirarVentanaConfirmacion — ASIGNADO → CANCELADA (no 
 
     expect(prisma.silla.updateMany).not.toHaveBeenCalled();
     expect(spyAsignar).toHaveBeenCalled();
+  });
+
+  // ── Incidente 20/12: turno pagado vencido sin confirmar → vale ──
+
+  it('turno pagado vencido sin confirmar: pierde el sillón pero se le emite un vale por los mismos minutos', async () => {
+    const { servicio, prisma, creditos } = crearServicio();
+    prisma.turno.updateMany.mockResolvedValue({ count: 1 });
+    prisma.turno.findUnique = jest.fn().mockResolvedValue({
+      id: 'turno-1', codigo: 'VEE-3975', estado: 'ASIGNADO', sillaId: 'silla-2', duracionMin: 5,
+    });
+    jest.spyOn(servicio, 'intentarAsignar').mockResolvedValue(undefined);
+
+    await servicio.expirarVentanaConfirmacion('turno-1');
+
+    expect(creditos.emitir).toHaveBeenCalledWith(
+      expect.objectContaining({
+        duracionMin: 5,
+        motivo: 'turno_no_confirmado',
+        turnoOrigenId: 'turno-1',
+      }),
+    );
+    // El sillón igual pasa al siguiente de la fila.
+    expect(prisma.silla.updateMany).toHaveBeenCalledWith({
+      where: { id: 'silla-2', estado: 'RESERVADA' },
+      data: { estado: 'LIBRE' },
+    });
+  });
+
+  it('si el turno se confirmó justo antes (el update condicional no matchea), no cancela ni emite vale', async () => {
+    const { servicio, prisma, creditos } = crearServicio();
+    prisma.turno.updateMany.mockResolvedValue({ count: 0 });
+    prisma.turno.findUnique = jest.fn().mockResolvedValue({
+      id: 'turno-1', estado: 'ASIGNADO', sillaId: 'silla-2', duracionMin: 5,
+    });
+
+    await servicio.expirarVentanaConfirmacion('turno-1');
+
+    expect(creditos.emitir).not.toHaveBeenCalled();
+    expect(prisma.silla.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('un turno que ya no está ASIGNADO nunca emite vale', async () => {
+    const { servicio, prisma, creditos } = crearServicio();
+    prisma.turno.findUnique = jest.fn().mockResolvedValue({ id: 'turno-1', estado: 'EN_USO', sillaId: 'silla-2' });
+
+    await servicio.expirarVentanaConfirmacion('turno-1');
+
+    expect(creditos.emitir).not.toHaveBeenCalled();
+  });
+
+  it('si el vale ya existía (vencimiento corrido dos veces), no rompe: el sillón se libera igual', async () => {
+    const { Prisma } = jest.requireActual('@prisma/client');
+    const { servicio, prisma, creditos } = crearServicio();
+    prisma.turno.updateMany.mockResolvedValue({ count: 1 });
+    prisma.turno.findUnique = jest.fn().mockResolvedValue({
+      id: 'turno-1', estado: 'ASIGNADO', sillaId: 'silla-2', duracionMin: 5,
+    });
+    creditos.emitir.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError('unique', { code: 'P2002', clientVersion: 'x' }),
+    );
+    jest.spyOn(servicio, 'intentarAsignar').mockResolvedValue(undefined);
+
+    await expect(servicio.expirarVentanaConfirmacion('turno-1')).resolves.toBeUndefined();
+    expect(prisma.silla.updateMany).toHaveBeenCalledWith({
+      where: { id: 'silla-2', estado: 'RESERVADA' },
+      data: { estado: 'LIBRE' },
+    });
+  });
+
+  it('si emitir el vale falla por otra causa, el turno queda cancelado y el sillón libre igual', async () => {
+    const { servicio, prisma, creditos } = crearServicio();
+    prisma.turno.updateMany.mockResolvedValue({ count: 1 });
+    prisma.turno.findUnique = jest.fn().mockResolvedValue({
+      id: 'turno-1', estado: 'ASIGNADO', sillaId: 'silla-2', duracionMin: 5,
+    });
+    creditos.emitir.mockRejectedValue(new Error('base caída'));
+    const spyAsignar = jest.spyOn(servicio, 'intentarAsignar').mockResolvedValue(undefined);
+
+    await servicio.expirarVentanaConfirmacion('turno-1');
+
+    expect(prisma.silla.updateMany).toHaveBeenCalled();
+    expect(spyAsignar).toHaveBeenCalled();
+  });
+});
+
+describe('ColaService.canjearCredito — lugar en la fila según el motivo del vale', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => {
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  });
+
+  it('vale por turno no confirmado: entra al final de la fila (pagadoEn = ahora)', async () => {
+    const haceUnaHora = new Date(Date.now() - 3_600_000);
+    const { servicio, prisma } = crearServicio({
+      creditoTomar: jest.fn().mockResolvedValue({
+        id: 'credito-1', codigo: 'VALE-AAAA-BBBB', duracionMin: 5,
+        motivo: 'turno_no_confirmado', prioridadDesde: haceUnaHora,
+      }),
+    });
+    jest.spyOn(servicio, 'intentarAsignar').mockResolvedValue(undefined);
+
+    await servicio.canjearCredito('VALE-AAAA-BBBB', '1.2.3.4');
+
+    const pagadoEn: Date = prisma.turno.create.mock.calls[0][0].data.pagadoEn;
+    expect(pagadoEn.getTime()).toBeGreaterThan(haceUnaHora.getTime());
+  });
+
+  it('vale por corte de luz: conserva la antigüedad que tenía', async () => {
+    const haceUnaHora = new Date(Date.now() - 3_600_000);
+    const { servicio, prisma } = crearServicio({
+      creditoTomar: jest.fn().mockResolvedValue({
+        id: 'credito-1', codigo: 'LUZ-AAAA-BBBB', duracionMin: 10,
+        motivo: 'corte_de_energia', prioridadDesde: haceUnaHora,
+      }),
+    });
+    jest.spyOn(servicio, 'intentarAsignar').mockResolvedValue(undefined);
+
+    await servicio.canjearCredito('LUZ-AAAA-BBBB', '1.2.3.4');
+
+    expect(prisma.turno.create.mock.calls[0][0].data.pagadoEn).toEqual(haceUnaHora);
+  });
+});
+
+describe('ColaService.estadoTurno — vale de un turno vencido sin confirmar', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => {
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  });
+
+  it('turno CANCELADA sin sesión: muestra el vale emitido por el vencimiento, con su motivo', async () => {
+    const { servicio, prisma, creditos } = crearServicio();
+    prisma.turno.findUnique = jest.fn().mockResolvedValue({
+      id: 'turno-1', codigo: 'VEE-3975', estado: 'CANCELADA', sesionId: null, sesion: null,
+      silla: null, duracionMin: 5, motivoCierre: 'no_confirmo_a_tiempo',
+    });
+    const venceEn = new Date(Date.now() + 86_400_000);
+    creditos.porTurno.mockResolvedValue({
+      codigo: 'VALE-AAAA-BBBB', duracionMin: 5, estado: 'DISPONIBLE', venceEn, motivo: 'turno_no_confirmado',
+    });
+
+    const estado = await servicio.estadoTurno('turno-1');
+
+    expect(creditos.porTurno).toHaveBeenCalledWith('turno-1');
+    expect(estado.credito).toEqual({
+      codigo: 'VALE-AAAA-BBBB', duracionMin: 5, estado: 'DISPONIBLE', venceEn, motivo: 'turno_no_confirmado',
+    });
+  });
+
+  it('turno EN_COLA no busca vales', async () => {
+    const { servicio, prisma, creditos } = crearServicio();
+    prisma.turno.findUnique = jest.fn().mockResolvedValue({
+      id: 'turno-1', estado: 'EN_COLA', sesionId: null, sesion: null, silla: null, duracionMin: 5, pagadoEn: new Date(),
+    });
+
+    await servicio.estadoTurno('turno-1');
+
+    expect(creditos.porTurno).not.toHaveBeenCalled();
   });
 });
 

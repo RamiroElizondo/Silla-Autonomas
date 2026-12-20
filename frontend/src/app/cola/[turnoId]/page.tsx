@@ -7,6 +7,7 @@ import { AvisoFaseSilla } from "@/components/AvisoFaseSilla";
 import { SesionEnCurso } from "@/components/SesionEnCurso";
 import { TarjetaCredito } from "@/components/TarjetaCredito";
 import { confirmarTurno, obtenerEstadoSillas } from "@/lib/api";
+import { textoVale } from "@/lib/reservas";
 import { olvidarTurno, recordarTurno, sillaOrigenDeTurno } from "@/lib/sesionActiva";
 import { formatearTimer } from "@/hooks/useEstadoSilla";
 import { useEstadoTurno } from "@/hooks/useEstadoTurno";
@@ -38,6 +39,22 @@ export default function EstadoTurno({
     if (estadoTurno === "COMPLETADA" || estadoTurno === "CANCELADA") olvidarTurno(turnoId);
     else if (estadoTurno !== "ESPERANDO_PAGO") recordarTurno(turnoId);
   }, [estadoTurno, turnoId]);
+
+  // Le tocó un sillón: tiene 2 minutos para confirmar. Vibra y cambia el
+  // título de la pestaña para que lo note aunque no esté mirando la pantalla.
+  useEffect(() => {
+    if (estadoTurno !== "ASIGNADO") return;
+    try {
+      navigator.vibrate?.([300, 150, 300, 150, 300]);
+    } catch {
+      // sin vibración (iPhone, escritorio): queda el aviso en pantalla
+    }
+    const tituloAnterior = document.title;
+    document.title = "¡Te toca! Confirmá tu sillón";
+    return () => {
+      document.title = tituloAnterior;
+    };
+  }, [estadoTurno]);
 
   const [hrefReintento, setHrefReintento] = useState("/");
   useEffect(() => {
@@ -268,8 +285,7 @@ export default function EstadoTurno({
         <>
           <TarjetaCredito
             credito={turno.credito}
-            titulo="Se cortó la luz"
-            detalle={`No perdés tu turno. Te queda un vale por ${turno.credito.duracionMin} minutos.`}
+            {...textoVale(turno.credito)}
           />
           <Link
             href={hrefSillon}

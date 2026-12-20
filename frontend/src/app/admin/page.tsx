@@ -143,6 +143,11 @@ const BTN = `${BTN_BASE} border-borde-fuerte text-tinta-suave hover:bg-panal`;
 const BTN_PELIGRO = `${BTN_BASE} border-brand-borde text-brand-ink hover:bg-brand-soft`;
 const BTN_SUAVE = `${BTN_BASE} border-transparent text-tinta-muted hover:bg-panal`;
 
+/** Sillón de origen de un vale: el de la sesión cortada o el del turno que se venció. */
+function sillonDelVale(c: CreditoAdmin): string {
+  return c.sesionOrigen?.silla?.nombre ?? c.turnoOrigen?.silla?.nombre ?? "—";
+}
+
 function formatoFecha(iso: string) {
   // Siempre en hora del local, no del navegador de quien abre el panel.
   return new Date(iso).toLocaleString("es-AR", {
@@ -678,7 +683,8 @@ function Dashboard({
                     <BadgeCredito credito={c} />
                   </div>
                   <p className="mt-1.5 text-tinta-suave">
-                    {c.sesionOrigen?.silla?.nombre ?? "—"} · {c.duracionMin} min
+                    {sillonDelVale(c)} · {c.duracionMin} min
+                    {c.motivo === "turno_no_confirmado" && " · turno no confirmado"}
                   </p>
                   <p className="mt-0.5 text-tinta-muted">
                     Emitido {formatoFecha(c.creadoEn)}
@@ -716,7 +722,12 @@ function Dashboard({
                 {creditos.map((c) => (
                   <tr key={c.id} className="border-t border-borde-suave">
                     <td className="px-4 py-2.5 font-medium tabular-nums">{c.codigo}</td>
-                    <td className="px-2 py-2.5">{c.sesionOrigen?.silla?.nombre ?? "—"}</td>
+                    <td className="px-2 py-2.5">
+                      {sillonDelVale(c)}
+                      {c.motivo === "turno_no_confirmado" && (
+                        <p className="mt-0.5 text-xs text-tinta-muted">Turno no confirmado</p>
+                      )}
+                    </td>
                     <td className="px-2 py-2.5 tabular-nums">{c.duracionMin}</td>
                     <td className="px-2 py-2.5 text-tinta-suave">{formatoFecha(c.creadoEn)}</td>
                     <td className="px-2 py-2.5">

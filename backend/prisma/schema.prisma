@@ -177,7 +177,10 @@ model Turno {
   sesion            Sesion?     @relation(fields: [sesionId], references: [id])
   pagos             Pago[]
   // Seteado cuando el turno nace del canje de un crédito en vez de un pago.
-  creditoOrigen     Credito?
+  creditoOrigen     Credito?    @relation("CreditoCanjeadoEnTurno")
+  // Vale emitido porque el turno pagado se venció sin que el cliente
+  // confirmara (ver ColaService.expirarVentanaConfirmacion).
+  creditoEmitido    Credito?    @relation("CreditoDeTurnoVencido")
   creadoEn          DateTime    @default(now()) @map("creado_en")
   pagadoEn          DateTime?   @map("pagado_en")
   asignadoEn        DateTime?   @map("asignado_en")
@@ -199,7 +202,7 @@ model Credito {
   estado EstadoCredito @default(DISPONIBLE)
 
   duracionMin Int    @map("duracion_min")
-  motivo      String // corte_de_energia | sin_energia_al_pagar
+  motivo      String // corte_de_energia | sin_energia_al_pagar | turno_no_confirmado | revision_pago:…
 
   // Se usa como `pagadoEn` del turno que genera el canje: el cliente vuelve
   // a la cola con la antigüedad que ya tenía, no al final de la fila por un
@@ -210,7 +213,12 @@ model Credito {
   sesionOrigen   Sesion? @relation("CreditosDeSesion", fields: [sesionOrigenId], references: [id])
 
   turnoGeneradoId String? @unique @map("turno_generado_id")
-  turnoGenerado   Turno?  @relation(fields: [turnoGeneradoId], references: [id])
+  turnoGenerado   Turno?  @relation("CreditoCanjeadoEnTurno", fields: [turnoGeneradoId], references: [id])
+
+  // Turno pagado que se venció sin confirmar y originó este vale. Único: un
+  // turno nunca emite dos vales aunque el vencimiento corra dos veces.
+  turnoOrigenId String? @unique @map("turno_origen_id")
+  turnoOrigen   Turno?  @relation("CreditoDeTurnoVencido", fields: [turnoOrigenId], references: [id])
 
   creadoEn   DateTime  @default(now()) @map("creado_en")
   venceEn    DateTime  @map("vence_en")

@@ -2,8 +2,10 @@
 
 import { use, useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEstadoTurno } from "@/hooks/useEstadoTurno";
 import { confirmarPagoTurnoRetorno } from "@/lib/api";
+import { debeIrAVistaDelTurno } from "@/lib/reservas";
 
 export default function Exito({
   params,
@@ -15,6 +17,16 @@ export default function Exito({
   // Sondeo rápido: el Webhook o el retorno verificado anotarán el turno.
   const { turno } = useEstadoTurno(turnoId, 2000);
   const enCola = turno && turno.estado !== "ESPERANDO_PAGO";
+  const router = useRouter();
+
+  // Apenas el pago entra, a la vista del turno: es la que muestra cuándo le
+  // toca y el botón de confirmar. Quedarse acá ("ya estás anotado") hizo que
+  // un cliente no viera la asignación y se le venciera el turno (20/12).
+  // replace: así recargar no vuelve a esta URL con el payment_id.
+  const estadoTurno = turno?.estado;
+  useEffect(() => {
+    if (debeIrAVistaDelTurno(estadoTurno)) router.replace(`/cola/${turnoId}`);
+  }, [estadoTurno, turnoId, router]);
 
   useEffect(() => {
     const query = new URLSearchParams(window.location.search);

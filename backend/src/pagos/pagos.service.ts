@@ -81,6 +81,7 @@ export class PagosService {
     turnstileToken: string | undefined,
     ipCliente: string,
     opcion?: number,
+    reemplazarSesionId?: string,
   ) {
     const silla = await this.sillas.obtener(sillaId);
 
@@ -107,6 +108,7 @@ export class PagosService {
       externalReference,
       ipHash,
       opcion,
+      reemplazarSesionId,
     );
 
     const frontendOrigin = (origin ?? this.frontendUrlFallback).replace(/\/+$/, '');

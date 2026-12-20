@@ -18,7 +18,7 @@ import { contarReservasPendientesPorIp } from '../common/reservas-pendientes.uti
 import { MAX_PENDIENTES_POR_IP } from '../common/throttle.config';
 import { TtlCache } from '../common/ttl-cache';
 import { TurnstileService } from '../common/turnstile.service';
-import { CreditosService } from '../creditos/creditos.service';
+import { CreditosService, MOTIVO_TURNO_NO_CONFIRMADO } from '../creditos/creditos.service';
 import { FallosCanjeService } from '../creditos/fallos-canje.service';
 import { MercadoPagoService } from '../mercadopago/mercadopago.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -412,17 +412,29 @@ export class ColaService implements OnApplicationBootstrap {
 
   // ── ASIGNADO → CANCELADA (no confirmó a tiempo) ────────────────
 
-  private async expirarVentanaConfirmacion(turnoId: string) {
+  /**
+   * El cliente no confirmó en la ventana: pierde ESE sillón (pasa al
+   * siguiente de la fila), pero no lo que pagó. Se le emite un vale por los
+   * mismos minutos, que ve en la pantalla de su turno y canjea escaneando
+   * cualquier QR (incidente 20/12: un turno pagado se venció y el cliente
+   * tuvo que pagar de nuevo). El update condicional evita cancelar dos veces
+   * si el timer y el arranque del servidor corren a la vez; el vale además
+   * es único por turno en la base.
+   */
+  async expirarVentanaConfirmacion(turnoId: string) {
     this.cancelarTimer(turnoId);
 
     const turno = await this.prisma.turno.findUnique({ where: { id: turnoId } });
     if (!turno || turno.estado !== 'ASIGNADO') return;
 
-    await this.prisma.turno.update({
-      where: { id: turnoId },
+    const cancelado = await this.prisma.turno.updateMany({
+      where: { id: turnoId, estado: 'ASIGNADO' },
       data: { estado: 'CANCELADA', finReal: new Date(), motivoCierre: 'no_confirmo_a_tiempo' },
     });
+    if (cancelado.count === 0) return; // justo confirmó, u otra ejecución ya lo venció
     this.invalidarCacheTurno(turnoId);
+
+    await this.emitirValePorTurnoVencido(turno);
 
     if (turno.sillaId) {
       await this.prisma.silla.updateMany({
@@ -435,6 +447,30 @@ export class ColaService implements OnApplicationBootstrap {
 
     this.logger.log(`Turno ${turnoId} no confirmó a tiempo, silla liberada`);
     await this.intentarAsignar();
+  }
+
+  private async emitirValePorTurnoVencido(turno: { id: string; codigo: string | null; duracionMin: number }) {
+    try {
+      const credito = await this.creditos.emitir({
+        duracionMin: turno.duracionMin,
+        motivo: MOTIVO_TURNO_NO_CONFIRMADO,
+        turnoOrigenId: turno.id,
+        // Al canjearlo entra al final de la fila (ver canjearCredito).
+        prioridadDesde: new Date(),
+      });
+      this.invalidarCacheTurno(turno.id);
+      this.logger.warn(
+        `Turno ${turno.id} (${turno.codigo}) vencido sin confirmar → vale ${credito.codigo}`,
+      );
+    } catch (e) {
+      // Vale ya emitido (unique por turno) o falla de base: el turno igual
+      // queda cancelado y el sillón libre; el dueño lo ve en el panel.
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') return;
+      this.logger.error(
+        `Turno ${turno.id} vencido sin confirmar: no se pudo emitir el vale (${e}). ` +
+          'Revisar a mano: el cliente pagó y no se le prestó el servicio.',
+      );
+    }
   }
 
   // ── Consultas públicas ──────────────────────────────────────────
@@ -577,11 +613,12 @@ export class ColaService implements OnApplicationBootstrap {
       );
     }
 
-    // Si el turno se cayó por un corte de energía, el cliente tiene un vale
-    // esperándolo: se lo mostramos acá, que es la pantalla que ya tiene abierta.
-    const credito = turno.sesionId
-      ? await this.creditos.porSesion(turno.sesionId)
-      : null;
+    // Si el turno se cayó por un corte de energía, o se venció sin que
+    // confirmara, el cliente tiene un vale esperándolo: se lo mostramos acá,
+    // que es la pantalla que ya tiene abierta.
+    const credito =
+      (turno.sesionId ? await this.creditos.porSesion(turno.sesionId) : null) ??
+      (turno.estado === 'CANCELADA' ? await this.creditos.porTurno(turno.id) : null);
 
     return {
       id: turno.id,
@@ -607,6 +644,8 @@ export class ColaService implements OnApplicationBootstrap {
             duracionMin: credito.duracionMin,
             estado: credito.estado,
             venceEn: credito.venceEn,
+            // Para que la pantalla explique el porqué (corte de luz o turno vencido).
+            motivo: credito.motivo,
           }
         : null,
     };
@@ -705,7 +744,10 @@ export class ColaService implements OnApplicationBootstrap {
           duracionMin: credito.duracionMin,
           estado: 'EN_COLA',
           codigo,
-          pagadoEn: credito.prioridadDesde,
+          // Un corte de luz no fue culpa del cliente: vuelve con la
+          // antigüedad que tenía. Un turno que dejó vencer entra al final.
+          pagadoEn:
+            credito.motivo === MOTIVO_TURNO_NO_CONFIRMADO ? new Date() : credito.prioridadDesde,
         },
       });
     } catch (e) {
