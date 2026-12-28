@@ -458,6 +458,18 @@ export class PagosService {
     }
   }
 
+  /** Igual que `atenderPagoTardio`, para un turno de la cola. */
+  private async atenderPagoTardioDeTurno(paymentId: string, turnoId: string): Promise<boolean> {
+    try {
+      const reabierto = await this.cola.reabrirPorPagoTardio(turnoId);
+      if (reabierto) this.logger.warn(`Pago tardío ${paymentId} → turno ${turnoId} en cola`);
+      return reabierto;
+    } catch (e) {
+      this.logger.error(`Pago tardío ${paymentId}: no se pudo reabrir el turno ${turnoId}: ${e}`);
+      return false;
+    }
+  }
+
   private async procesarPagoDeTurno(
     paymentId: string,
     pago: PagoMP,
@@ -497,6 +509,11 @@ export class PagosService {
       this.logger.log(`Pago ${paymentId} aprobado → turno ${turno.id} en cola`);
     } catch (e) {
       if (e instanceof ConflictException) {
+        // Mercado Pago confirmó después de que venciera la espera: el cliente
+        // pagó y está en el local, así que entra a la fila igual (mismo
+        // criterio que el pago directo tardío).
+        if (await this.atenderPagoTardioDeTurno(paymentId, turno.id)) return;
+
         // Mismo caso que en procesarPagoDeSesion: el turno ya no estaba en
         // condiciones de aplicar el pago (venció, se canceló). Auditoría +
         // revisión manual en vez de perder el registro de la plata.

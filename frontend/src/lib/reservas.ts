@@ -1,4 +1,9 @@
-import type { EstadoSesionPublico, EstadoTurnoPublico } from "./tipos";
+import type {
+  ColaResumen,
+  EstadoSesionPublico,
+  EstadoTurnoPublico,
+  SillonParaPagar,
+} from "./tipos";
 
 /**
  * Lógica pura (sin storage ni red) de las reservas que recuerda un teléfono.
@@ -200,6 +205,59 @@ export function puedePagarSilla(params: {
   if (params.sinEnergia) return false;
   if (params.estado === "LIBRE") return true;
   return params.estado === "PAGO_PENDIENTE" && params.reservaPendientePropia !== null;
+}
+
+/** Otro sillón que este teléfono dejó esperando pago, con su sesión. */
+export type PendienteEnOtroSillon = SillonParaPagar & { sesionId: string };
+
+export type ModoPago =
+  /** Paga el sillón que escaneó. */
+  | { modo: "este"; reemplazar: string | null }
+  /** El que escaneó está ocupado, pero hay otro libre: se lo asigna directo. */
+  | { modo: "otro"; sillon: SillonParaPagar; reemplazar: string | null }
+  /** No hay ninguno para él: paga y espera su turno. */
+  | { modo: "cola" }
+  /** Todavía falta saber si hay otro sillón libre. */
+  | { modo: "cargando" }
+  | { modo: "ninguno" };
+
+/**
+ * Qué se le ofrece a quien escanea un QR:
+ *  - su sillón libre y nadie esperando → lo paga;
+ *  - su sillón ocupado y otro libre → se le asigna el otro, sin cola;
+ *  - ninguno libre, o hay gente esperando → la cola.
+ * El backend vuelve a verificarlo al pagar: esto decide solo la pantalla.
+ */
+export function decidirPago(params: {
+  /** Sillón cuyo QR se escaneó. */
+  sillaId: string;
+  estado: string | undefined;
+  sinEnergia: boolean;
+  reservaPendientePropia: string | null;
+  pendienteEnOtro: PendienteEnOtroSillon | null;
+  cola: ColaResumen | null;
+  /** Ya se intentó leer la cola al menos una vez (haya salido bien o no). */
+  colaConsultada: boolean;
+}): ModoPago {
+  const { estado, reservaPendientePropia, pendienteEnOtro, cola } = params;
+  if (!estado || estado === "FUERA_DE_SERVICIO") return { modo: "ninguno" };
+
+  if (puedePagarSilla(params)) {
+    const esSuya = estado === "PAGO_PENDIENTE";
+    if (esSuya || !cola || cola.enCola === 0) {
+      return { modo: "este", reemplazar: esSuya ? reservaPendientePropia : null };
+    }
+    return { modo: "cola" }; // libre, pero es del primero de la fila
+  }
+  // Su propio pago sin terminar en el otro sillón no puede mandarlo a la cola.
+  if (pendienteEnOtro) {
+    const { sesionId, ...sillon } = pendienteEnOtro;
+    return { modo: "otro", sillon, reemplazar: sesionId };
+  }
+  // Se acaba de liberar el mismo que escaneó y su estado todavía no se refrescó.
+  if (cola?.sillaLibre?.id === params.sillaId) return { modo: "este", reemplazar: null };
+  if (cola?.sillaLibre) return { modo: "otro", sillon: cola.sillaLibre, reemplazar: null };
+  return params.colaConsultada ? { modo: "cola" } : { modo: "cargando" };
 }
 
 /**

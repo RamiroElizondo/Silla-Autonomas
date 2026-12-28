@@ -23,13 +23,14 @@ import { FallosCanjeService } from '../creditos/fallos-canje.service';
 import { MercadoPagoService } from '../mercadopago/mercadopago.service';
 import { PrismaService } from '../prisma/prisma.service';
 import {
+  MAX_ATRASO_PAGO_MIN,
   PREFIJO_TURNO_PAGO_TARDIO,
   SesionesService,
   tiemposDeSilla,
 } from '../sesiones/sesiones.service';
 import { calcularReloj, FaseReloj } from '../sesiones/reloj.util';
 import { HeartbeatService } from '../shelly/heartbeat.service';
-import { opcionDe } from '../sillas/opciones.util';
+import { opcionDe, opcionesPublicas } from '../sillas/opciones.util';
 import { SillasService } from '../sillas/sillas.service';
 import { generarCodigo } from './codigo.util';
 
@@ -40,7 +41,20 @@ export const VENTANA_CONFIRMACION_MIN = 2;
 
 /** Resumen que cachea `estadoResumen()` (Bloque C): sin campos de reloj en
  * vivo, se cachea el objeto completo tal cual se devuelve. */
-type ResumenCola = { enCola: number; sillasLibres: number; sillasTotal: number };
+type ResumenCola = {
+  enCola: number;
+  sillasLibres: number;
+  sillasTotal: number;
+  /**
+   * Sillón que se puede pagar directo ahora mismo (libre, con luz y sin nadie
+   * en la fila). La landing de un sillón ocupado lo ofrece en vez de la cola.
+   */
+  sillaLibre: {
+    id: string;
+    nombre: string;
+    opciones: ReturnType<typeof opcionesPublicas>;
+  } | null;
+};
 
 /** Fila de `turno` (con sus includes) que cachea `estadoTurno()` (Bloque C). */
 type TurnoConIncludes = Prisma.TurnoGetPayload<{
@@ -79,6 +93,8 @@ const KEY_RESUMEN = 'resumen';
 export class ColaService implements OnApplicationBootstrap {
   private readonly logger = new Logger(ColaService.name);
   private timers = new Map<string, NodeJS.Timeout>();
+  /** Confirmaciones en curso por turno: un doble toque comparte la primera. */
+  private confirmando = new Map<string, Promise<{ ok: boolean; sillaId: string }>>();
   private readonly frontendUrlFallback: string;
 
   /**
@@ -302,6 +318,43 @@ export class ColaService implements OnApplicationBootstrap {
     await this.intentarAsignar();
   }
 
+  /**
+   * El pago de un turno se aprobó después de que venciera la espera (3 min).
+   * Mismo criterio que el pago directo tardío
+   * (SesionesService.reabrirPorPagoTardio): si pagó, está en el local, así
+   * que entra a la fila como un pago recién llegado, al final. Devuelve false
+   * si no aplica (otra causa de cierre, o pasado MAX_ATRASO_PAGO_MIN) y el
+   * pago sigue el camino de revisión manual.
+   */
+  async reabrirPorPagoTardio(turnoId: string): Promise<boolean> {
+    const codigo = await this.generarCodigoUnico();
+    const reabierto = await this.prisma.turno.updateMany({
+      where: {
+        id: turnoId,
+        estado: 'CANCELADA',
+        motivoCierre: 'pago_no_recibido',
+        creadoEn: { gte: new Date(Date.now() - MAX_ATRASO_PAGO_MIN * 60_000) },
+      },
+      data: {
+        estado: 'EN_COLA',
+        pagadoEn: new Date(),
+        codigo,
+        finReal: null,
+        motivoCierre: null,
+      },
+    });
+    if (reabierto.count === 0) return false;
+    this.invalidarCacheTurno(turnoId);
+    this.invalidarCacheResumen(); // enCola sube
+
+    this.logger.warn(`Turno ${turnoId}: pago tardío, vuelve a la cola (código ${codigo})`);
+    // Ya está en la fila: si esto falla, el tick de 5 s lo asigna igual.
+    await this.intentarAsignar().catch((e) =>
+      this.logger.error(`Error asignando tras el pago tardío del turno ${turnoId}: ${e}`),
+    );
+    return true;
+  }
+
   private async generarCodigoUnico(): Promise<string> {
     for (let intento = 0; intento < 10; intento++) {
       const candidato = generarCodigo();
@@ -369,9 +422,26 @@ export class ColaService implements OnApplicationBootstrap {
 
   // ── ASIGNADO → EN_USO (cliente confirma presencia) ─────────────
 
-  async confirmar(turnoId: string) {
+  /**
+   * Idempotente: un doble toque (o un reintento del celular) comparte la
+   * confirmación en curso, y si el turno ya está EN_USO responde ok.
+   */
+  confirmar(turnoId: string): Promise<{ ok: boolean; sillaId: string }> {
+    const enCurso = this.confirmando.get(turnoId);
+    if (enCurso) return enCurso;
+    const promesa = this.confirmarTurno(turnoId).finally(() =>
+      this.confirmando.delete(turnoId),
+    );
+    this.confirmando.set(turnoId, promesa);
+    return promesa;
+  }
+
+  private async confirmarTurno(turnoId: string) {
     const turno = await this.prisma.turno.findUnique({ where: { id: turnoId } });
     if (!turno) throw new NotFoundException('Turno no encontrado');
+    if (turno.estado === 'EN_USO' && turno.sillaId) {
+      return { ok: true, sillaId: turno.sillaId }; // ya había confirmado
+    }
     if (turno.estado !== 'ASIGNADO' || !turno.sillaId) {
       throw new ConflictException(`Turno en estado ${turno.estado}, no se puede confirmar`);
     }
@@ -482,12 +552,26 @@ export class ColaService implements OnApplicationBootstrap {
    */
   async estadoResumen(): Promise<ResumenCola> {
     return this.resumenCache.obtenerOCargar(KEY_RESUMEN, async () => {
-      const [enCola, sillasLibres, sillasTotal] = await Promise.all([
+      const [enCola, sillas] = await Promise.all([
         this.prisma.turno.count({ where: { estado: 'EN_COLA' } }),
-        this.prisma.silla.count({ where: { estado: 'LIBRE' } }),
-        this.prisma.silla.count({ where: { estado: { not: 'FUERA_DE_SERVICIO' } } }),
+        this.prisma.silla.findMany({
+          where: { estado: { not: 'FUERA_DE_SERVICIO' } },
+          orderBy: [{ nombre: 'asc' }, { creadaEn: 'asc' }],
+        }),
       ]);
-      return { enCola, sillasLibres, sillasTotal };
+      // Un sillón libre sin luz no se puede encender: no cuenta como libre.
+      const libres = sillas.filter(
+        (s) => s.estado === 'LIBRE' && !this.heartbeat.estaOffline(s.id),
+      );
+      const primera = enCola === 0 ? libres[0] : undefined;
+      return {
+        enCola,
+        sillasLibres: libres.length,
+        sillasTotal: sillas.length,
+        sillaLibre: primera
+          ? { id: primera.id, nombre: primera.nombre, opciones: opcionesPublicas(primera) }
+          : null,
+      };
     });
   }
 

@@ -287,8 +287,23 @@ export class SesionesService implements OnApplicationBootstrap {
     // no puede bloquearle el sillón. Solo se libera si es de ESTE sillón y
     // sigue PENDIENTE; el id es un UUID que solo conoce ese teléfono, mismo
     // criterio que cancelar-pago.
-    if (reemplazarSesionId) {
-      await this.liberarReservaPropia(silla.id, reemplazarSesionId);
+    const teniaReserva = reemplazarSesionId
+      ? await this.liberarReservaPropia(silla.id, reemplazarSesionId)
+      : false;
+
+    // Con gente esperando, el sillón que se libera es de la fila: entre que
+    // queda LIBRE y ColaService lo asigna pasan hasta 5 s, y en ese hueco
+    // alguien recién llegado podía pagarlo directo. Se rechaza ANTES de
+    // cobrar y la landing le ofrece anotarse en la cola. Quien ya tenía este
+    // sillón reservado no se está salteando a nadie.
+    if (!teniaReserva) {
+      const enCola = await this.prisma.turno.count({ where: { estado: 'EN_COLA' } });
+      if (enCola > 0) {
+        throw new ConflictException(
+          'Hay gente esperando turno, así que este sillón es para la fila. ' +
+            'No te cobramos nada: podés anotarte para el próximo.',
+        );
+      }
     }
 
     const reservada = await this.prisma.silla.updateMany({
@@ -316,13 +331,15 @@ export class SesionesService implements OnApplicationBootstrap {
     return sesion;
   }
 
-  private async liberarReservaPropia(sillaId: string, sesionId: string) {
+  /** Devuelve true si había una reserva propia vigente en este sillón. */
+  private async liberarReservaPropia(sillaId: string, sesionId: string): Promise<boolean> {
     const previa = await this.prisma.sesion.findUnique({ where: { id: sesionId } });
-    if (!previa || previa.sillaId !== sillaId || previa.estado !== 'PENDIENTE') return;
+    if (!previa || previa.sillaId !== sillaId || previa.estado !== 'PENDIENTE') return false;
     // Mismo cierre que el timeout (pago_no_recibido): si ese pago abandonado
     // igual se aprueba después, lo atiende el flujo de pago tardío.
     await this.expirarPagoPendiente(sesionId);
     this.logger.log(`Sesión ${sesionId} reemplazada por un nuevo intento de pago del mismo cliente`);
+    return true;
   }
 
   // ── PAGO_PENDIENTE → ESPERANDO_CONFIRMACION ──────────────────

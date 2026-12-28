@@ -25,12 +25,14 @@ function crearEscenario() {
     ['silla-2', { id: 'silla-2', estado: 'LIBRE' }],
   ]);
   const sesiones = new Map<string, any>();
+  const cola = { enCola: 0 };
   let n = 0;
 
   const coincide = (fila: any, where: any) =>
     Object.entries(where).every(([k, v]) => fila[k] === v);
 
   const prisma: any = {
+    turno: { count: jest.fn(async () => cola.enCola) },
     silla: {
       updateMany: jest.fn(async ({ where, data }: any) => {
         const s = sillas.get(where.id);
@@ -62,7 +64,7 @@ function crearEscenario() {
     { porSesion: jest.fn() } as any,
     { invalidarCache: jest.fn() } as any,
   );
-  return { servicio, sillas, sesiones };
+  return { servicio, sillas, sesiones, cola };
 }
 
 describe('Reserva propia abandonada (incidente 20/12)', () => {
@@ -141,5 +143,35 @@ describe('Reserva propia abandonada (incidente 20/12)', () => {
       servicio.crearSesionPendiente(SILLA_2, 'ext-b', 'hash-cliente', 1, primera.id),
     ).rejects.toBeInstanceOf(ConflictException);
     expect(sesiones.get(primera.id)!.estado).toBe('ACTIVA');
+  });
+});
+
+describe('Pago directo con gente en la cola (análisis 27/12)', () => {
+  it('rechaza el sillón recién liberado si hay alguien esperando, sin reservar ni cobrar', async () => {
+    const { servicio, sillas, sesiones, cola } = crearEscenario();
+    cola.enCola = 1;
+
+    await expect(
+      servicio.crearSesionPendiente(SILLA_2, 'ext-a', 'hash-recien-llegado', 1),
+    ).rejects.toThrow(/gente esperando/);
+    expect(sillas.get('silla-2')!.estado).toBe('LIBRE');
+    expect(sesiones.size).toBe(0);
+  });
+
+  it('quien ya tenía ese sillón reservado puede reintentar el pago aunque se haya armado fila', async () => {
+    const { servicio, sillas, cola } = crearEscenario();
+    const primera = await servicio.crearSesionPendiente(SILLA_2, 'ext-a', 'hash-cliente', 1);
+    cola.enCola = 2;
+
+    await servicio.crearSesionPendiente(SILLA_2, 'ext-b', 'hash-cliente', 1, primera.id);
+    expect(sillas.get('silla-2')!.estado).toBe('PAGO_PENDIENTE');
+  });
+
+  it('un reemplazarSesionId inventado no sirve para saltearse la fila', async () => {
+    const { servicio, cola } = crearEscenario();
+    cola.enCola = 1;
+    await expect(
+      servicio.crearSesionPendiente(SILLA_2, 'ext-b', 'hash-x', 1, 'sesion-inventada'),
+    ).rejects.toBeInstanceOf(ConflictException);
   });
 });

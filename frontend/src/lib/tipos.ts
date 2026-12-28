@@ -304,8 +304,21 @@ export type EstadoTurno =
 /** Respuesta de GET /cola/estado */
 export interface ColaResumen {
   enCola: number;
+  /** Libres y con luz. */
   sillasLibres: number;
   sillasTotal: number;
+  /**
+   * Sillón que se puede pagar directo ahora (libre, con luz y sin fila), con
+   * sus precios. Null si no hay ninguno o si hay gente esperando.
+   */
+  sillaLibre: SillonParaPagar | null;
+}
+
+/** Lo mínimo de un sillón para poder pagarlo desde el QR de otro. */
+export interface SillonParaPagar {
+  id: string;
+  nombre: string;
+  opciones: OpcionMasaje[];
 }
 
 /** Respuesta de POST /cola/checkout */
