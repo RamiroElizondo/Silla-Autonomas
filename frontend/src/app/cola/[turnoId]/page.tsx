@@ -269,7 +269,7 @@ export default function EstadoTurno({
           totalSegundos={turno.duracionMin * 60}
           fase={turno.fase}
           hrefOtroTurno={`${hrefSillon}?nuevo=1`}
-          accion={<AvisoSonidoFin />}
+          accion={<AvisoSonidoFin destino={{ turnoId }} />}
         />
       )}
 

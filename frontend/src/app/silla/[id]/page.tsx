@@ -1,6 +1,8 @@
 "use client";
 
 import { use, useCallback, useEffect, useState } from "react";
+import { AvisoPushLanding } from "@/components/AvisoPushLanding";
+import { suscripcionActual } from "@/lib/push";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { EstadoBadge } from "@/components/EstadoBadge";
@@ -170,7 +172,12 @@ export default function LandingSilla({
           setPagando(false);
           return;
         }
-        const { turnoId, initPoint } = await unirseCola(turnstileToken, opcion, id);
+        const { turnoId, initPoint } = await unirseCola(
+          turnstileToken,
+          opcion,
+          id,
+          await suscripcionActual(),
+        );
         recordarTurno(turnoId, id);
         // Recordamos desde qué silla (QR) arrancó, para que si se arrepiente en
         // Mercado Pago el "Volver a empezar" lo traiga de vuelta acá.
@@ -187,6 +194,9 @@ export default function LandingSilla({
         turnstileToken,
         opcion,
         pago.reemplazar,
+        // Si activó el aviso por notificación (AvisoPushLanding), la
+        // suscripción viaja con el pago. Tarda como mucho 1,5 s y nunca tira.
+        await suscripcionActual(),
       );
       // Lo guardamos para que /fracaso pueda liberar la silla al toque si
       // el cliente cancela, y para que /exito pueda seguir ESTA sesión
@@ -374,18 +384,7 @@ export default function LandingSilla({
               El sillón se enciende solo al confirmarse el pago
             </p>
           )}
-          <div className="mt-5 flex items-center gap-3 rounded-xl bg-panal px-4 py-3.5 text-[13px] text-tinta-suave">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true" className="shrink-0">
-              <path
-                d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15L6 16zM10 20.5a2 2 0 0 0 4 0"
-                stroke="#6E6759"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-            <span>Dejá esta página abierta: te avisamos cuando termine</span>
-          </div>
+          <AvisoPushLanding />
         </>
       )}
 

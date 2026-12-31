@@ -39,3 +39,11 @@ describe("construirCsp con nonce", () => {
     expect(scriptSrc).not.toContain("unsafe-inline");
   });
 });
+
+describe("construirCsp — notificaciones push", () => {
+  it("permite el service worker y el manifest propios, y nada de afuera", () => {
+    const csp = construirCsp(false);
+    expect(csp).toContain("worker-src 'self'");
+    expect(csp).toContain("manifest-src 'self'");
+  });
+});

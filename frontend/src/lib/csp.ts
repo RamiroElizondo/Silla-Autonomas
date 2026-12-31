@@ -42,6 +42,10 @@ export function construirCsp(esDev: boolean, nonce?: string): string {
     "font-src 'self'",
     "connect-src 'self' https://challenges.cloudflare.com",
     "frame-src https://challenges.cloudflare.com",
+    // Service worker de las notificaciones push (public/sw.js) y manifest:
+    // ya los cubre default-src 'self', pero explícitos quedan a la vista.
+    "worker-src 'self'",
+    "manifest-src 'self'",
     "frame-ancestors 'none'",
     "base-uri 'none'",
     "form-action 'self'",

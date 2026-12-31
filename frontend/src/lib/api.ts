@@ -129,6 +129,8 @@ export function iniciarCheckout(
   opcion?: NumeroOpcion,
   /** Reserva propia de este sillón que quedó esperando pago: se libera y se rehace. */
   reemplazarSesionId?: string | null,
+  /** Suscripción push si el cliente activó el aviso antes de pagar (ver lib/push.ts). */
+  pushSuscripcion?: PushSubscriptionJSON | null,
 ) {
   // Le pasamos al backend el origin público actual (el dominio del túnel,
   // o localhost en dev) para que arme los back_urls de Mercado Pago, y el
@@ -141,6 +143,7 @@ export function iniciarCheckout(
       ...(turnstileToken ? { turnstileToken } : {}),
       ...(opcion ? { opcion } : {}),
       ...(reemplazarSesionId ? { reemplazarSesionId } : {}),
+      ...(pushSuscripcion ? { pushSuscripcion } : {}),
     }),
   });
 }
@@ -307,6 +310,8 @@ export function unirseCola(
   turnstileToken?: string | null,
   opcion?: NumeroOpcion,
   sillaId?: string,
+  /** Ver iniciarCheckout. */
+  pushSuscripcion?: PushSubscriptionJSON | null,
 ) {
   const origin = typeof window !== "undefined" ? window.location.origin : undefined;
   return request<TurnoCheckoutRespuesta>(`/cola/checkout`, {
@@ -316,6 +321,7 @@ export function unirseCola(
       ...(turnstileToken ? { turnstileToken } : {}),
       ...(opcion ? { opcion } : {}),
       ...(sillaId ? { sillaId } : {}),
+      ...(pushSuscripcion ? { pushSuscripcion } : {}),
     }),
   });
 }
@@ -348,6 +354,29 @@ export function canjearCredito(codigo: string) {
 export function confirmarTurno(turnoId: string) {
   return request<{ ok: boolean; sillaId: string }>(`/cola/${turnoId}/confirmar`, {
     method: "POST",
+  });
+}
+
+/* ---------- Notificaciones push (aviso de fin de sesión) ---------- */
+
+/** Clave pública VAPID; null si el backend tiene el push apagado. */
+export function obtenerConfigPush() {
+  return request<{ clavePublica: string | null }>(`/push/config`);
+}
+
+/** Asocia la suscripción push del teléfono a la sesión del pago directo. */
+export function suscribirPushSesion(sesionId: string, suscripcion: PushSubscriptionJSON) {
+  return request<{ ok: boolean }>(`/sesiones/${sesionId}/push`, {
+    method: "POST",
+    body: JSON.stringify({ suscripcion }),
+  });
+}
+
+/** Asocia la suscripción push del teléfono al turno de la cola. */
+export function suscribirPushTurno(turnoId: string, suscripcion: PushSubscriptionJSON) {
+  return request<{ ok: boolean }>(`/cola/${turnoId}/push`, {
+    method: "POST",
+    body: JSON.stringify({ suscripcion }),
   });
 }
 

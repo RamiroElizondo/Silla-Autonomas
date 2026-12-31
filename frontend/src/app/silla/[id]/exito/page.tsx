@@ -251,7 +251,7 @@ export default function Exito({
           fase={sesion ? sesion.fase : faseSilla}
           hrefOtroTurno={`/silla/${id}?nuevo=1`}
           mostrarEncendido={mostrarEncabezado}
-          accion={enCurso && <AvisoSonidoFin />}
+          accion={enCurso && <AvisoSonidoFin destino={sesionId ? { sesionId } : null} />}
           nota={
             sesion && sesion.segundosCompensados > 0
               ? `Hubo ${sesion.cortes === 1 ? "un corte de luz" : `${sesion.cortes} cortes de luz`}: te devolvimos ${formatearDevuelto(sesion.segundosCompensados)}`

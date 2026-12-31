@@ -12,6 +12,9 @@ export const dynamic = "force-dynamic";
 export const metadata: Metadata = {
   title: "Relajá · Sillones de masaje",
   description: "Pagá desde tu celular y disfrutá tu masaje",
+  // "Agregar a inicio" en iPhone (necesario para las notificaciones push).
+  appleWebApp: { capable: true, title: "Relajá", statusBarStyle: "default" },
+  icons: { apple: "/iconos/apple-touch-icon.png" },
 };
 
 export default function RootLayout({
