@@ -1,3 +1,4 @@
+import { PushModule } from '../push/push.module';
 import { Module } from '@nestjs/common';
 import { CreditosModule } from '../creditos/creditos.module';
 import { ShellyModule } from '../shelly/shelly.module';
@@ -11,7 +12,8 @@ import { SesionesService } from './sesiones.service';
   // SillasService después de cualquier escritura que cambie `silla.estado` o
   // `silla.finSesionActual`. Sin ciclo: SillasModule solo importa
   // ShellyModule, nunca depende de SesionesModule.
-  imports: [ShellyModule, CreditosModule, SillasModule],
+  // PushModule: aviso push de fin de sesión. Solo depende de Prisma, sin ciclo.
+  imports: [ShellyModule, CreditosModule, SillasModule, PushModule],
   controllers: [SesionesController],
   providers: [SesionesService, EnergiaService],
   exports: [SesionesService],

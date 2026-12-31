@@ -1,3 +1,4 @@
+import { PushModule } from '../push/push.module';
 import { Module } from '@nestjs/common';
 import { CreditosModule } from '../creditos/creditos.module';
 import { MercadoPagoModule } from '../mercadopago/mercadopago.module';
@@ -11,7 +12,14 @@ import { ColaService } from './cola.service';
   // SillasModule (Bloque C): ColaService invalida la cache de estado de
   // SillasService después de escribir `silla.estado` (LIBRE↔RESERVADA). Sin
   // ciclo: SillasModule solo importa ShellyModule.
-  imports: [MercadoPagoModule, SesionesModule, ShellyModule, CreditosModule, SillasModule],
+  imports: [
+    MercadoPagoModule,
+    SesionesModule,
+    ShellyModule,
+    CreditosModule,
+    SillasModule,
+    PushModule,
+  ],
   controllers: [ColaController],
   providers: [ColaService],
   exports: [ColaService],

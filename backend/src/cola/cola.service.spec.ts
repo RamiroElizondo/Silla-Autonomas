@@ -15,6 +15,7 @@ function crearServicio(
     creditoTomar?: jest.Mock;
     heartbeatOffline?: (sillaId: string) => boolean;
     activarSesion?: jest.Mock;
+    push?: any;
   } = {},
 ) {
   const pendientesPorHash = opciones.pendientesPorHash ?? {};
@@ -92,6 +93,7 @@ function crearServicio(
     ipHash,
     sillas,
     config,
+    opciones.push,
   );
   return { servicio, prisma, mp, turnstile, ipHash, creditos, fallosCanje, sillas, heartbeat, sesiones };
 }
@@ -1439,5 +1441,54 @@ describe('ColaService — asignación con dos sillones (análisis 27/12)', () =>
 
     await expect(servicio.reabrirPorPagoTardio('turno-1')).resolves.toBe(false);
     expect(prisma.turno.findFirst).not.toHaveBeenCalled();
+  });
+});
+
+describe('ColaService.intentarAsignar — aviso push de turno asignado', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => {
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  });
+
+  function preparar(push: any) {
+    const ctx = crearServicio({ push });
+    ctx.prisma.turno.findFirst
+      .mockResolvedValueOnce({ id: 'turno-1', codigo: 'ABC-1234', estado: 'EN_COLA' })
+      .mockResolvedValue(null);
+    ctx.prisma.silla.findMany.mockResolvedValue([{ id: 'silla-2', nombre: 'Sillón 2' }]);
+    ctx.prisma.turno.updateMany.mockResolvedValue({ count: 1 });
+    return ctx;
+  }
+
+  it('al asignar un sillón avisa por push con su nombre', async () => {
+    const push = { avisarTurnoAsignado: jest.fn().mockResolvedValue(undefined) };
+    const { servicio } = preparar(push);
+
+    await servicio.intentarAsignar();
+
+    expect(push.avisarTurnoAsignado).toHaveBeenCalledWith(
+      expect.objectContaining({ turnoId: 'turno-1', sillaNombre: 'Sillón 2' }),
+    );
+  });
+
+  it('si el push falla, la asignación queda hecha igual', async () => {
+    const push = { avisarTurnoAsignado: jest.fn().mockRejectedValue(new Error('push caído')) };
+    const { servicio, prisma } = preparar(push);
+
+    await expect(servicio.intentarAsignar()).resolves.toBeUndefined();
+    expect(prisma.turno.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ estado: 'ASIGNADO' }) }),
+    );
+  });
+
+  it('si el turno se canceló en el medio, no avisa', async () => {
+    const push = { avisarTurnoAsignado: jest.fn() };
+    const { servicio, prisma } = preparar(push);
+    prisma.turno.updateMany.mockResolvedValue({ count: 0 });
+
+    await servicio.intentarAsignar();
+
+    expect(push.avisarTurnoAsignado).not.toHaveBeenCalled();
   });
 });

@@ -1904,3 +1904,84 @@ describe('SesionesService.reabrirPorPagoTardio — Mercado Pago confirma despué
     expect(estado.turnoPagoTardioId).toBe('turno-9');
   });
 });
+
+describe('SesionesService — aviso push de fin de sesión', () => {
+  const conTiempos = { ...filaBase, graciaInicioSeg: 30, pausaRetornoSeg: 10, retornoSeg: 40 };
+
+  function conPush(avisar: jest.Mock = jest.fn().mockResolvedValue(undefined)) {
+    const base = crearServicio();
+    const push: any = { avisarFinSesion: avisar };
+    const servicio = new SesionesService(
+      base.prisma,
+      base.shelly,
+      base.heartbeat,
+      base.creditos,
+      base.sillas,
+      push,
+    );
+    return { ...base, servicio, push };
+  }
+
+  it('al pasar a SALIDA avisa por push, con retorno', async () => {
+    const { servicio, prisma, push } = conPush();
+    prisma.sesion.findUnique.mockResolvedValue(conTiempos);
+
+    await servicio.finalizarSesion('sesion-1', 'tiempo_cumplido');
+
+    expect(push.avisarFinSesion).toHaveBeenCalledWith({
+      sesionId: 'sesion-1',
+      sillaId: conTiempos.sillaId,
+      conRetorno: true,
+    });
+  });
+
+  it('sin pulso de retorno avisa igual, sin la indicación de START', async () => {
+    const { servicio, prisma, push } = conPush();
+    prisma.sesion.findUnique.mockResolvedValue({ ...conTiempos, retornoSeg: 0 });
+
+    await servicio.finalizarSesion('sesion-1', 'tiempo_cumplido');
+
+    expect(push.avisarFinSesion).toHaveBeenCalledWith(
+      expect.objectContaining({ conRetorno: false }),
+    );
+  });
+
+  it('si otra ejecución ya reclamó el SALIDA, no avisa dos veces', async () => {
+    const { servicio, prisma, push } = conPush();
+    prisma.sesion.findUnique.mockResolvedValue(conTiempos);
+    prisma.sesion.updateMany.mockResolvedValue({ count: 0 });
+
+    await servicio.finalizarSesion('sesion-1', 'tiempo_cumplido');
+
+    expect(push.avisarFinSesion).not.toHaveBeenCalled();
+  });
+
+  it('con un corte de luz en curso no avisa (el masaje no terminó)', async () => {
+    const { servicio, prisma, push } = conPush();
+    prisma.sesion.findUnique.mockResolvedValue({ ...conTiempos, interrumpidaEn: new Date() });
+
+    await servicio.finalizarSesion('sesion-1', 'tiempo_cumplido');
+
+    expect(push.avisarFinSesion).not.toHaveBeenCalled();
+  });
+
+  it('si el push falla, la salida y el pulso de retorno siguen igual', async () => {
+    const { servicio, prisma, shelly } = conPush(jest.fn().mockRejectedValue(new Error('push caído')));
+    prisma.sesion.findUnique.mockResolvedValue(conTiempos);
+
+    await servicio.finalizarSesion('sesion-1', 'tiempo_cumplido');
+    expect(prisma.sesion.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ estado: 'SALIDA' }) }),
+    );
+
+    prisma.sesion.findUnique.mockResolvedValue({ ...conTiempos, estado: 'SALIDA' });
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(shelly.setRele).toHaveBeenLastCalledWith('dev-1', true, 40);
+  });
+
+  it('sin PushService (tests viejos, push apagado): finaliza sin problemas', async () => {
+    const { servicio, prisma } = crearServicio();
+    prisma.sesion.findUnique.mockResolvedValue(conTiempos);
+    await expect(servicio.finalizarSesion('sesion-1', 'tiempo_cumplido')).resolves.toBeUndefined();
+  });
+});

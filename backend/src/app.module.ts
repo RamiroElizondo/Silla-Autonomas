@@ -10,6 +10,7 @@ import { IpThrottlerGuard } from './common/ip-throttler.guard';
 import { LIMITE_GLOBAL } from './common/throttle.config';
 import { PagosModule } from './pagos/pagos.module';
 import { PrismaModule } from './prisma/prisma.module';
+import { PushModule } from './push/push.module';
 import { SesionesModule } from './sesiones/sesiones.module';
 import { ShellyModule } from './shelly/shelly.module';
 import { SillasModule } from './sillas/sillas.module';
@@ -30,6 +31,7 @@ import { SillasModule } from './sillas/sillas.module';
     SillasModule,
     PagosModule,
     ColaModule,
+    PushModule,
     AdminModule,
   ],
   providers: [{ provide: APP_GUARD, useClass: IpThrottlerGuard }],

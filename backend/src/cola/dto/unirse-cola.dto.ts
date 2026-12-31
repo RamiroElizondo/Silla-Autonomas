@@ -1,4 +1,4 @@
-import { IsIn, IsInt, IsOptional, IsString, IsUrl, IsUUID, MaxLength } from 'class-validator';
+import { IsIn, IsInt, IsObject, IsOptional, IsString, IsUrl, IsUUID, MaxLength } from 'class-validator';
 import { OPCIONES_VALIDAS } from '../../sillas/opciones.util';
 
 /**
@@ -30,4 +30,13 @@ export class UnirseColaDto {
   @IsOptional()
   @IsUUID()
   sillaId?: string;
+
+  /**
+   * Suscripción Web Push del teléfono (`PushSubscription.toJSON()`), si el
+   * cliente tocó "Avisame cuando termine" antes de pagar. Opcional; se
+   * valida aparte (ver push/push.util.ts) y si es inválida se ignora.
+   */
+  @IsOptional()
+  @IsObject()
+  pushSuscripcion?: Record<string, unknown>;
 }

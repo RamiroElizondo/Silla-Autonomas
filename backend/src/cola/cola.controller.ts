@@ -8,6 +8,7 @@ import {
   LIMITE_CONFIRMACION,
   LIMITE_ESTADO,
 } from '../common/throttle.config';
+import { PushService } from '../push/push.service';
 import { ColaService } from './cola.service';
 import { CanjearCreditoDto } from './dto/canjear-credito.dto';
 import { UnirseColaDto } from './dto/unirse-cola.dto';
@@ -15,7 +16,10 @@ import { UnirseColaDto } from './dto/unirse-cola.dto';
 /** Endpoints públicos de la cola compartida entre todas las sillas del local. */
 @Controller('cola')
 export class ColaController {
-  constructor(private readonly cola: ColaService) {}
+  constructor(
+    private readonly cola: ColaService,
+    private readonly push: PushService,
+  ) {}
 
   /** Resumen para mostrar en la landing de una silla ocupada. */
   @Get('estado')
@@ -27,15 +31,20 @@ export class ColaController {
   /** El cliente toca "Pagar y esperar mi turno". */
   @Post('checkout')
   @Throttle({ default: LIMITE_CHECKOUT })
-  checkout(@Body() dto: UnirseColaDto, @Req() req: Request) {
+  async checkout(@Body() dto: UnirseColaDto, @Req() req: Request) {
     const ipCliente = resolverIpConfiable(req);
-    return this.cola.unirse(
+    const respuesta = await this.cola.unirse(
       dto.origin,
       dto.turnstileToken,
       ipCliente,
       dto.opcion,
       dto.sillaId,
     );
+    // Aviso push opcional (ver PagosController.checkout): nunca frena el checkout.
+    if (dto.pushSuscripcion) {
+      await this.push.guardar({ turnoId: respuesta.turnoId }, dto.pushSuscripcion);
+    }
+    return respuesta;
   }
 
   /**

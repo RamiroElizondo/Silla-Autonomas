@@ -83,6 +83,19 @@ export function verificarEntornoDeArranque(): void {
     }
   }
 
+  // Notificaciones push (aviso de fin de sesión, Etapa 2): son un extra, así
+  // que a diferencia de los chequeos de arriba nunca abortan el arranque. Sin
+  // las dos claves el push queda apagado y el resto (sonido, cartel, TV)
+  // anda igual; solo se avisa en el log para que no pase desapercibido.
+  if (!process.env.VAPID_PUBLIC_KEY || !process.env.VAPID_PRIVATE_KEY) {
+    logger.warn(
+      'VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY no configuradas: las ' +
+        'notificaciones push quedan deshabilitadas (el aviso de fin de ' +
+        'sesión sigue con sonido y cartel en la página). Generarlas con ' +
+        '`npx web-push generate-vapid-keys`.',
+    );
+  }
+
   // Bloque de loadtest (backend/loadtest/): LOADTEST=true reemplaza
   // MercadoPagoService y ShellyService.setRele por respuestas simuladas
   // (pago siempre aprobado, relé siempre "encendido" sin red real) para

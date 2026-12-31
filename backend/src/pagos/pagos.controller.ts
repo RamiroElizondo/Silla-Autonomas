@@ -5,11 +5,15 @@ import { resolverIpConfiable } from '../common/client-ip.util';
 import { LIMITE_CHECKOUT, LIMITE_CONFIRMACION } from '../common/throttle.config';
 import { CancelarPagoDto } from './dto/cancelar-pago.dto';
 import { CheckoutDto } from './dto/checkout.dto';
+import { PushService } from '../push/push.service';
 import { PagosService } from './pagos.service';
 
 @Controller('sillas')
 export class PagosController {
-  constructor(private readonly pagos: PagosService) {}
+  constructor(
+    private readonly pagos: PagosService,
+    private readonly push: PushService,
+  ) {}
 
   /**
    * El cliente toca "Pagar" en la landing.
@@ -17,13 +21,13 @@ export class PagosController {
    */
   @Post(':id/checkout')
   @Throttle({ default: LIMITE_CHECKOUT })
-  checkout(
+  async checkout(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: CheckoutDto,
     @Req() req: Request,
   ) {
     const ipCliente = resolverIpConfiable(req);
-    return this.pagos.iniciarCheckout(
+    const respuesta = await this.pagos.iniciarCheckout(
       id,
       dto.origin,
       dto.turnstileToken,
@@ -31,6 +35,12 @@ export class PagosController {
       dto.opcion,
       dto.reemplazarSesionId,
     );
+    // Aviso push opcional: se guarda después de crear la sesión y nunca
+    // frena el checkout (guardar no tira; si la suscripción es mala, se ignora).
+    if (dto.pushSuscripcion) {
+      await this.push.guardar({ sesionId: respuesta.sesionId }, dto.pushSuscripcion);
+    }
+    return respuesta;
   }
 
   /**

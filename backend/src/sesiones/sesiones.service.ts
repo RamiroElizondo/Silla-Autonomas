@@ -4,12 +4,14 @@ import {
   Logger,
   NotFoundException,
   OnApplicationBootstrap,
+  Optional,
 } from '@nestjs/common';
 import { Credito, Prisma, Silla } from '@prisma/client';
 import { CACHE_TTL_ESTADO_MS } from '../common/cache.config';
 import { TtlCache } from '../common/ttl-cache';
 import { CreditosService } from '../creditos/creditos.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { PushService } from '../push/push.service';
 import { HeartbeatService } from '../shelly/heartbeat.service';
 import { ShellyService } from '../shelly/shelly.service';
 import { opcionDe } from '../sillas/opciones.util';
@@ -151,6 +153,8 @@ export class SesionesService implements OnApplicationBootstrap {
     private readonly heartbeat: HeartbeatService,
     private readonly creditos: CreditosService,
     private readonly sillas: SillasService,
+    // Opcional para que los tests que arman el servicio a mano no lo necesiten.
+    @Optional() private readonly push?: PushService,
   ) {}
 
   /**
@@ -806,6 +810,7 @@ export class SesionesService implements OnApplicationBootstrap {
         desde: ['ACTIVA'],
       });
       this.logger.log(`Silla ${sesion.silla.nombre}: LIBRE (${motivo})`);
+      this.avisarFinPorPush(sesionId, sesion.sillaId, false);
       return;
     }
 
@@ -835,6 +840,17 @@ export class SesionesService implements OnApplicationBootstrap {
       `Silla ${sesion.silla.nombre}: tiempo cumplido, SALIDA (retorno a las ` +
         `${inicioRetorno.toISOString()}, libre a las ${salidaHasta.toISOString()})`,
     );
+    this.avisarFinPorPush(sesionId, sesion.sillaId, true);
+  }
+
+  /**
+   * Aviso push de fin de masaje al teléfono del cliente (si lo activó). Sin
+   * await y sin propagar errores: el push es un extra y nunca puede demorar
+   * ni frenar el cierre o el retorno del sillón.
+   */
+  private avisarFinPorPush(sesionId: string, sillaId: string, conRetorno: boolean) {
+    if (!this.push) return;
+    void this.push.avisarFinSesion({ sesionId, sillaId, conRetorno }).catch(() => {});
   }
 
   /**

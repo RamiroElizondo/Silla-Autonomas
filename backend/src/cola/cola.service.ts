@@ -8,6 +8,7 @@ import {
   Logger,
   NotFoundException,
   OnApplicationBootstrap,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
@@ -22,6 +23,7 @@ import { CreditosService, MOTIVO_TURNO_NO_CONFIRMADO } from '../creditos/credito
 import { FallosCanjeService } from '../creditos/fallos-canje.service';
 import { MercadoPagoService } from '../mercadopago/mercadopago.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { PushService } from '../push/push.service';
 import {
   MAX_ATRASO_PAGO_MIN,
   PREFIJO_TURNO_PAGO_TARDIO,
@@ -117,6 +119,8 @@ export class ColaService implements OnApplicationBootstrap {
     private readonly ipHash: IpHashService,
     private readonly sillas: SillasService,
     config: ConfigService,
+    // Opcional para que los tests que arman el servicio a mano no lo necesiten.
+    @Optional() private readonly push?: PushService,
   ) {
     this.frontendUrlFallback = config.get<string>('FRONTEND_URL', '');
   }
@@ -417,6 +421,14 @@ export class ColaService implements OnApplicationBootstrap {
       this.logger.log(
         `Turno ${turno.id} (${turno.codigo}) asignado a silla ${silla.nombre}, esperando confirmación`,
       );
+      // Aviso push (si lo activó): sin await, nunca frena la asignación.
+      void this.push
+        ?.avisarTurnoAsignado({
+          turnoId: turno.id,
+          sillaNombre: silla.nombre,
+          minutosParaConfirmar: VENTANA_CONFIRMACION_MIN,
+        })
+        .catch(() => {});
     }
   }
 

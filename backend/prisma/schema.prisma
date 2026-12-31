@@ -120,6 +120,7 @@ model Sesion {
   pagos             Pago[]
   turno             Turno?
   creditos          Credito[]    @relation("CreditosDeSesion")
+  pushSuscripciones PushSuscripcion[]
 
   @@index([sillaId, estado])
   @@index([ipHash, estado])
@@ -181,6 +182,7 @@ model Turno {
   // Vale emitido porque el turno pagado se venció sin que el cliente
   // confirmara (ver ColaService.expirarVentanaConfirmacion).
   creditoEmitido    Credito?    @relation("CreditoDeTurnoVencido")
+  pushSuscripciones PushSuscripcion[]
   creadoEn          DateTime    @default(now()) @map("creado_en")
   pagadoEn          DateTime?   @map("pagado_en")
   asignadoEn        DateTime?   @map("asignado_en")
@@ -245,4 +247,27 @@ model UsuarioAdmin {
   creadoEn     DateTime  @default(now()) @map("creado_en")
 
   @@map("usuarios_admin")
+}
+
+// Suscripción a notificaciones push (Web Push) de un teléfono para UN turno:
+// el pago directo (sesionId) o el turno de la cola (turnoId), nunca las dos.
+// Sirve solo para avisarle que le tocó el sillón y que terminó el masaje; se
+// borra cuando la sesión o el turno se cierran (ver PushService). No guarda
+// nada que identifique a la persona: solo el endpoint del navegador y sus
+// claves de cifrado.
+model PushSuscripcion {
+  id        String   @id @default(uuid())
+  sesionId  String?  @map("sesion_id")
+  sesion    Sesion?  @relation(fields: [sesionId], references: [id], onDelete: Cascade)
+  turnoId   String?  @map("turno_id")
+  turno     Turno?   @relation(fields: [turnoId], references: [id], onDelete: Cascade)
+  endpoint  String
+  p256dh    String
+  auth      String
+  creadaEn  DateTime @default(now()) @map("creada_en")
+
+  @@index([sesionId])
+  @@index([turnoId])
+  @@index([creadaEn])
+  @@map("push_suscripciones")
 }
