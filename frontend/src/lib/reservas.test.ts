@@ -3,6 +3,11 @@ import {
   MAX_RESERVAS_GUARDADAS,
   agregarReserva,
   clasificarParaSilla,
+  debeIrAVistaDelTurno,
+  decidirPago,
+  puedePagarSilla,
+  sesionesGuardadasDeSilla,
+  textoVale,
   sillaDeOrigen,
   evaluarSesion,
   evaluarTurno,
@@ -190,5 +195,140 @@ describe("sillón de origen de un turno", () => {
   it("parsea turnos con y sin sillaId", () => {
     const crudo = JSON.stringify([{ tipo: "turno", id: "t1", sillaId: "a" }, turno("t2"), { tipo: "turno", id: "t3", sillaId: 5 }]);
     expect(parsearGuardadas(crudo)).toEqual([{ tipo: "turno", id: "t1", sillaId: "a" }, turno("t2")]);
+  });
+});
+
+/**
+ * Incidente 20/12 (siesta): Sillón 1 ocupado, Sillón 2 en PAGO_PENDIENTE por
+ * un intento abandonado del mismo cliente. La landing lo mandó a la cola, el
+ * turno se le asignó al Sillón 2 y venció mientras él miraba la pantalla de
+ * "ya estás anotado".
+ */
+describe("incidente 20/12 — reserva propia y vista del turno", () => {
+  it("encuentra las reservas guardadas de ESE sillón, la más reciente primero", () => {
+    const lista = [sesion("s-vieja", "silla-2"), sesion("s-otra", "silla-1"), turno("t1"), sesion("s-nueva", "silla-2")];
+    expect(sesionesGuardadasDeSilla(lista, "silla-2")).toEqual(["s-nueva", "s-vieja"]);
+    expect(sesionesGuardadasDeSilla(lista, "silla-3")).toEqual([]);
+  });
+
+  it("su propia reserva pendiente no lo manda a la cola: puede volver a pagar el sillón", () => {
+    expect(
+      puedePagarSilla({ estado: "PAGO_PENDIENTE", sinEnergia: false, reservaPendientePropia: "s-nueva" }),
+    ).toBe(true);
+  });
+
+  it("la reserva pendiente de OTRA persona sí cuenta como ocupado", () => {
+    expect(
+      puedePagarSilla({ estado: "PAGO_PENDIENTE", sinEnergia: false, reservaPendientePropia: null }),
+    ).toBe(false);
+  });
+
+  it("libre se paga; en uso, reservado para la cola o sin luz, no", () => {
+    const base = { sinEnergia: false, reservaPendientePropia: null };
+    expect(puedePagarSilla({ ...base, estado: "LIBRE" })).toBe(true);
+    expect(puedePagarSilla({ ...base, estado: "EN_USO" })).toBe(false);
+    expect(puedePagarSilla({ ...base, estado: "RESERVADA", reservaPendientePropia: "s1" })).toBe(false);
+    expect(puedePagarSilla({ estado: "LIBRE", sinEnergia: true, reservaPendientePropia: null })).toBe(false);
+    expect(puedePagarSilla({ estado: "PAGO_PENDIENTE", sinEnergia: true, reservaPendientePropia: "s1" })).toBe(false);
+    expect(puedePagarSilla({ ...base, estado: undefined })).toBe(false);
+  });
+
+  it("al volver de Mercado Pago, con el pago acreditado va a la vista del turno (ahí ve la asignación y confirma)", () => {
+    expect(debeIrAVistaDelTurno("EN_COLA")).toBe(true);
+    expect(debeIrAVistaDelTurno("ASIGNADO")).toBe(true);
+    expect(debeIrAVistaDelTurno("EN_USO")).toBe(true);
+  });
+
+  it("mientras el pago no entró se queda en la pantalla de confirmación de pago", () => {
+    expect(debeIrAVistaDelTurno(undefined)).toBe(false);
+    expect(debeIrAVistaDelTurno("ESPERANDO_PAGO")).toBe(false);
+    expect(debeIrAVistaDelTurno("CANCELADA")).toBe(false);
+  });
+});
+
+describe("textoVale — el vale explica por qué se emitió", () => {
+  it("turno vencido sin confirmar: no habla de cortes de luz y avisa que vuelve a la fila", () => {
+    const t = textoVale({ motivo: "turno_no_confirmado", duracionMin: 5 });
+    expect(t.titulo).toBe("No llegaste a confirmar tu sillón");
+    expect(t.detalle).toContain("5 minutos");
+    expect(t.detalle).not.toMatch(/luz/i);
+  });
+
+  it("corte de luz (o vale sin motivo de versiones viejas): el texto de siempre", () => {
+    expect(textoVale({ motivo: "corte_de_energia", duracionMin: 10 }).titulo).toBe("Se cortó la luz");
+    expect(textoVale({ duracionMin: 10 }).titulo).toBe("Se cortó la luz");
+  });
+});
+
+describe("decidirPago: qué sillón se le ofrece (análisis 27/12)", () => {
+  const sillon2 = { id: "s2", nombre: "Sillón 2", opciones: [] };
+  const cola = (enCola: number, libre = false) => ({
+    enCola,
+    sillasLibres: libre ? 1 : 0,
+    sillasTotal: 2,
+    sillaLibre: libre ? sillon2 : null,
+  });
+  const base = {
+    sillaId: "s1",
+    estado: "EN_USO",
+    sinEnergia: false,
+    reservaPendientePropia: null,
+    pendienteEnOtro: null,
+    cola: cola(0),
+    colaConsultada: true,
+  };
+
+  it("caso 1: el sillón escaneado está libre → paga ese", () => {
+    expect(decidirPago({ ...base, estado: "LIBRE", cola: cola(0, true) })).toEqual({
+      modo: "este",
+      reemplazar: null,
+    });
+  });
+
+  it.each(["EN_USO", "PAGO_PENDIENTE", "RESERVADA"])(
+    "caso 2: el escaneado está %s y el otro libre → el otro, sin cola",
+    (estado) => {
+      expect(decidirPago({ ...base, estado, cola: cola(0, true) })).toEqual({
+        modo: "otro",
+        sillon: sillon2,
+        reemplazar: null,
+      });
+    },
+  );
+
+  it("caso 2: el escaneado está sin luz y el otro libre → el otro", () => {
+    expect(
+      decidirPago({ ...base, estado: "LIBRE", sinEnergia: true, cola: cola(0, true) }).modo,
+    ).toBe("otro");
+  });
+
+  it("si el que se liberó es el mismo que escaneó, paga ese (no lo presenta como otro)", () => {
+    expect(decidirPago({ ...base, sillaId: "s2", cola: cola(0, true) }).modo).toBe("este");
+  });
+
+  it("caso 3: ninguno libre → la cola", () => {
+    expect(decidirPago(base)).toEqual({ modo: "cola" });
+  });
+
+  it("sillón recién liberado con gente esperando → la cola, no se saltea la fila", () => {
+    expect(decidirPago({ ...base, estado: "LIBRE", cola: cola(1) })).toEqual({ modo: "cola" });
+  });
+
+  it("su propia reserva sin pagar la retoma aunque haya fila, en este sillón o en el otro", () => {
+    expect(
+      decidirPago({ ...base, estado: "PAGO_PENDIENTE", reservaPendientePropia: "x", cola: cola(3) }),
+    ).toEqual({ modo: "este", reemplazar: "x" });
+    expect(
+      decidirPago({ ...base, pendienteEnOtro: { ...sillon2, sesionId: "y" }, cola: cola(3) }),
+    ).toEqual({ modo: "otro", sillon: sillon2, reemplazar: "y" });
+  });
+
+  it("no ofrece la cola hasta saber si hay otro libre; si la consulta falla, sí", () => {
+    expect(decidirPago({ ...base, cola: null, colaConsultada: false }).modo).toBe("cargando");
+    expect(decidirPago({ ...base, cola: null }).modo).toBe("cola");
+  });
+
+  it("en mantenimiento no se paga", () => {
+    expect(decidirPago({ ...base, estado: "FUERA_DE_SERVICIO" }).modo).toBe("ninguno");
   });
 });

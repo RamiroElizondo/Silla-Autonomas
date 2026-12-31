@@ -7,10 +7,17 @@ import {
 import { Interval } from '@nestjs/schedule';
 import { Credito } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { generarCodigoCredito, normalizarCodigo } from './codigo-credito.util';
+import { codigosCandidatos, generarCodigoCredito } from './codigo-credito.util';
 
 /** Días que vale un crédito antes de vencer. */
 export const VIGENCIA_CREDITO_DIAS = 7;
+
+/**
+ * Turno pagado que se venció sin que el cliente confirmara (incidente
+ * 20/12). Al canjearlo, el cliente entra al final de la fila: a diferencia
+ * de un corte de luz, el turno lo perdió él y otros ya estaban esperando.
+ */
+export const MOTIVO_TURNO_NO_CONFIRMADO = 'turno_no_confirmado';
 
 /**
  * Mismo mensaje y mismo status para código inexistente, ya usado o vencido
@@ -22,7 +29,8 @@ const MENSAJE_CODIGO_INVALIDO = 'Código inválido o ya utilizado';
 
 /**
  * Créditos: vales por tiempo ya pagado que no se pudo prestar (corte de luz
- * largo, silla sin energía cuando llegó el pago).
+ * largo, silla sin energía cuando llegó el pago, turno de la cola que se
+ * venció sin confirmar).
  *
  * El canje NO vive acá sino en ColaService, que es el dueño de los Turnos:
  * este servicio solo emite, valida y marca. Es a propósito — si emitiera
@@ -39,6 +47,8 @@ export class CreditosService {
     duracionMin: number;
     motivo: string;
     sesionOrigenId?: string;
+    /** Turno pagado que se venció sin confirmar (único por turno). */
+    turnoOrigenId?: string;
     /** Antigüedad que se le respeta en la cola al canjearlo. */
     prioridadDesde: Date;
   }): Promise<Credito> {
@@ -50,6 +60,7 @@ export class CreditosService {
         motivo: params.motivo,
         prioridadDesde: params.prioridadDesde,
         sesionOrigenId: params.sesionOrigenId,
+        turnoOrigenId: params.turnoOrigenId,
         venceEn: new Date(Date.now() + VIGENCIA_CREDITO_DIAS * 24 * 60 * 60_000),
       },
     });
@@ -69,11 +80,13 @@ export class CreditosService {
    * mismo vale: como mucho uno de los dos matchea `estado: 'DISPONIBLE'`.
    */
   async tomar(entrada: string): Promise<Credito> {
-    const codigo = normalizarCodigo(entrada);
+    // El formulario manda "VALE-" + lo que tipeó el cliente; el cuerpo puede
+    // ser de un vale viejo "LUZ-…": se prueban los dos en el mismo update.
+    const candidatos = codigosCandidatos(entrada);
     const ahora = new Date();
 
     const resultado = await this.prisma.credito.updateMany({
-      where: { codigo, estado: 'DISPONIBLE', venceEn: { gt: ahora } },
+      where: { codigo: { in: candidatos }, estado: 'DISPONIBLE', venceEn: { gt: ahora } },
       data: { estado: 'CANJEADO', canjeadoEn: ahora },
     });
 
@@ -81,11 +94,13 @@ export class CreditosService {
       // Fire-and-forget: diagnóstico interno sin bloquear la respuesta (si
       // esto tardara, distinguiría por tiempo el mismo caso que el mensaje
       // ya no distingue).
-      this.registrarIntentoFallido(codigo).catch(() => undefined);
+      this.registrarIntentoFallido(candidatos).catch(() => undefined);
       throw new NotFoundException(MENSAJE_CODIGO_INVALIDO);
     }
 
-    return this.prisma.credito.findUniqueOrThrow({ where: { codigo } });
+    return this.prisma.credito.findFirstOrThrow({
+      where: { codigo: { in: candidatos }, estado: 'CANJEADO', canjeadoEn: ahora },
+    });
   }
 
   /**
@@ -94,12 +109,12 @@ export class CreditosService {
    * (alcanza para correlacionar con el panel admin sin poder reconstruir el
    * código entero desde el log).
    */
-  private async registrarIntentoFallido(codigo: string): Promise<void> {
-    const credito = await this.prisma.credito.findUnique({
-      where: { codigo },
+  private async registrarIntentoFallido(candidatos: string[]): Promise<void> {
+    const credito = await this.prisma.credito.findFirst({
+      where: { codigo: { in: candidatos } },
       select: { id: true, estado: true, venceEn: true },
     });
-    const prefijo = codigo.slice(0, 4); // ej. "LUZ-"
+    const prefijo = candidatos[0].slice(0, 5); // ej. "VALE-"
 
     if (!credito) {
       this.logger.warn(`Canje rechazado: código inexistente (prefijo "${prefijo}")`);
@@ -130,6 +145,11 @@ export class CreditosService {
     });
   }
 
+  /** Devuelve el vale emitido porque el turno se venció sin confirmar. */
+  porTurno(turnoId: string) {
+    return this.prisma.credito.findUnique({ where: { turnoOrigenId: turnoId } });
+  }
+
   /** Devuelve el crédito emitido por una sesión, para mostrárselo al cliente. */
   porSesion(sesionId: string) {
     return this.prisma.credito.findFirst({
@@ -150,6 +170,7 @@ export class CreditosService {
         orderBy: [{ estado: 'asc' }, { creadoEn: 'desc' }],
         include: {
           sesionOrigen: { select: { id: true, silla: { select: { nombre: true } } } },
+          turnoOrigen: { select: { id: true, codigo: true, silla: { select: { nombre: true } } } },
           turnoGenerado: { select: { id: true, codigo: true, estado: true } },
         },
       }),

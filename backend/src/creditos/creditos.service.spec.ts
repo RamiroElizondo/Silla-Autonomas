@@ -16,7 +16,7 @@ describe('CreditosService.tomar — respuesta uniforme (Hallazgo ALTO 3)', () =>
     const prisma: any = {
       credito: {
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
-        findUnique: jest.fn().mockResolvedValue(null),
+        findFirst: jest.fn().mockResolvedValue(null),
       },
     };
     const servicio = new CreditosService(prisma);
@@ -29,7 +29,7 @@ describe('CreditosService.tomar — respuesta uniforme (Hallazgo ALTO 3)', () =>
     const prisma: any = {
       credito: {
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
-        findUnique: jest.fn().mockResolvedValue({
+        findFirst: jest.fn().mockResolvedValue({
           id: 'c1',
           estado: 'CANJEADO',
           venceEn: new Date(Date.now() + 60_000),
@@ -46,7 +46,7 @@ describe('CreditosService.tomar — respuesta uniforme (Hallazgo ALTO 3)', () =>
     const prisma: any = {
       credito: {
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
-        findUnique: jest.fn().mockResolvedValue({
+        findFirst: jest.fn().mockResolvedValue({
           id: 'c2',
           estado: 'DISPONIBLE',
           venceEn: new Date(Date.now() - 60_000),
@@ -75,7 +75,7 @@ describe('CreditosService.tomar — respuesta uniforme (Hallazgo ALTO 3)', () =>
     const prisma: any = {
       credito: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-        findUniqueOrThrow: jest.fn().mockResolvedValue(creditoCanjeado),
+        findFirstOrThrow: jest.fn().mockResolvedValue(creditoCanjeado),
       },
     };
     const servicio = new CreditosService(prisma);
@@ -85,7 +85,10 @@ describe('CreditosService.tomar — respuesta uniforme (Hallazgo ALTO 3)', () =>
     expect(resultado).toBe(creditoCanjeado);
     expect(prisma.credito.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({ codigo: 'LUZ-3333', estado: 'DISPONIBLE' }),
+        where: expect.objectContaining({
+          codigo: { in: ['VALE-3333', 'LUZ-3333'] },
+          estado: 'DISPONIBLE',
+        }),
         data: expect.objectContaining({ estado: 'CANJEADO' }),
       }),
     );
@@ -105,8 +108,8 @@ describe('CreditosService.tomar — respuesta uniforme (Hallazgo ALTO 3)', () =>
           }
           return { count: 0 };
         }),
-        findUniqueOrThrow: jest.fn().mockResolvedValue({ id: 'c4', estado: 'CANJEADO' }),
-        findUnique: jest.fn().mockResolvedValue({
+        findFirstOrThrow: jest.fn().mockResolvedValue({ id: 'c4', estado: 'CANJEADO' }),
+        findFirst: jest.fn().mockResolvedValue({
           id: 'c4',
           estado: 'CANJEADO',
           venceEn: new Date(Date.now() + 60_000),
@@ -297,6 +300,7 @@ describe('CreditosService.listar', () => {
       orderBy: [{ estado: 'asc' }, { creadoEn: 'desc' }],
       include: {
         sesionOrigen: { select: { id: true, silla: { select: { nombre: true } } } },
+        turnoOrigen: { select: { id: true, codigo: true, silla: { select: { nombre: true } } } },
         turnoGenerado: { select: { id: true, codigo: true, estado: true } },
       },
     });
@@ -408,5 +412,58 @@ describe('CreditosService.anular', () => {
     expect(error).toBeInstanceOf(ConflictException);
     expect(error.message).toContain(texto);
     expect(error.message).toContain('LUZ-4821');
+  });
+});
+
+describe('CreditosService — vale por turno vencido sin confirmar (incidente 20/12)', () => {
+  it('emitir guarda el turno de origen y el motivo', async () => {
+    generarCodigoCreditoMock.mockReturnValue('VALE-AAAA-BBBB');
+    const prisma: any = {
+      credito: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        create: jest.fn((args: any) => Promise.resolve({ id: 'v1', ...args.data })),
+      },
+    };
+    const servicio = new CreditosService(prisma);
+
+    const vale = await servicio.emitir({
+      duracionMin: 5,
+      motivo: 'turno_no_confirmado',
+      turnoOrigenId: 'turno-1',
+      prioridadDesde: new Date(),
+    });
+
+    expect(vale).toMatchObject({
+      codigo: 'VALE-AAAA-BBBB',
+      motivo: 'turno_no_confirmado',
+      turnoOrigenId: 'turno-1',
+      duracionMin: 5,
+    });
+  });
+
+  it('porTurno busca el vale por el turno que lo originó', async () => {
+    const prisma: any = { credito: { findUnique: jest.fn().mockResolvedValue(null) } };
+    const servicio = new CreditosService(prisma);
+
+    await servicio.porTurno('turno-1');
+
+    expect(prisma.credito.findUnique).toHaveBeenCalledWith({ where: { turnoOrigenId: 'turno-1' } });
+  });
+
+  it('un vale viejo "LUZ-…" se canjea tipeando solo el cuerpo en el formulario nuevo', async () => {
+    const prisma: any = {
+      credito: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findFirstOrThrow: jest.fn().mockResolvedValue({ id: 'c9', codigo: 'LUZ-A2B4-9CDE' }),
+      },
+    };
+    const servicio = new CreditosService(prisma);
+
+    const credito = await servicio.tomar('VALE-A2B4-9CDE');
+
+    expect(credito.codigo).toBe('LUZ-A2B4-9CDE');
+    expect(prisma.credito.updateMany.mock.calls[0][0].where.codigo).toEqual({
+      in: ['VALE-A2B4-9CDE', 'LUZ-A2B4-9CDE'],
+    });
   });
 });

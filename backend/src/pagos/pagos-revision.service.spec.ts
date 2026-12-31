@@ -15,6 +15,7 @@ function crearServicio(overrides: {
   emitirCredito?: jest.Mock;
   reabrirPorPagoTardio?: jest.Mock;
   encolarPagoTardio?: jest.Mock;
+  reabrirTurnoTardio?: jest.Mock;
 } = {}) {
   const prisma: any = {
     pago: {
@@ -48,6 +49,7 @@ function crearServicio(overrides: {
   const sillas: any = {};
   const cola: any = {
     procesarPagoAprobado: overrides.procesarPagoAprobado ?? jest.fn().mockResolvedValue(undefined),
+    reabrirPorPagoTardio: overrides.reabrirTurnoTardio ?? jest.fn().mockResolvedValue(false),
     encolarPagoTardio:
       overrides.encolarPagoTardio ??
       jest.fn().mockResolvedValue({ turnoId: 'turno-tardio', codigo: 'ABC-1234' }),
@@ -205,6 +207,27 @@ describe('PagosService — pagos aprobados sin servicio (Bloque B)', () => {
       where: { paymentIdMp: 'pay-1' },
       data: { requiereRevision: true, motivoRevision: 'turno_no_pendiente' },
     });
+  });
+
+  it.each([
+    ['se reabre: entra a la fila y no va a revisión', jest.fn().mockResolvedValue(true), false],
+    ['falla al reabrir: queda para revisión manual', jest.fn().mockRejectedValue(new Error('db')), true],
+  ])('pago tardío de un turno de la cola — %s', async (_n, reabrirTurnoTardio, aRevision) => {
+    const { servicio, prisma, mp } = crearServicio({
+      turno: { findUnique: jest.fn().mockResolvedValue(TURNO_BASE) },
+      procesarPagoAprobado: jest.fn().mockRejectedValue(new ConflictException('venció')),
+      reabrirTurnoTardio,
+    });
+    mp.obtenerPago.mockResolvedValue({
+      id: 1, status: 'approved', transaction_amount: 1000, currency_id: 'ARS', external_reference: 'ref-1',
+    });
+
+    const s = silenciarLogger();
+    await servicio.procesarNotificacionPago('pay-1', {});
+    s.restore();
+
+    expect(reabrirTurnoTardio).toHaveBeenCalledWith('turno-1');
+    expect(prisma.pago.update).toHaveBeenCalledTimes(aRevision ? 1 : 0);
   });
 
   it('external_reference desconocido y aprobado: igual registra el pago con requiereRevision', async () => {

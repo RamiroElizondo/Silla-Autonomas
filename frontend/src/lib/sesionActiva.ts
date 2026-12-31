@@ -1,4 +1,4 @@
-import { obtenerEstadoSesion, obtenerEstadoTurno } from "./api";
+import { obtenerEstado, obtenerEstadoSesion, obtenerEstadoTurno } from "./api";
 import {
   agregarReserva,
   clasificarParaSilla,
@@ -6,8 +6,10 @@ import {
   evaluarTurno,
   parsearGuardadas,
   quitarReserva,
+  sesionesGuardadasDeSilla,
   sillaDeOrigen,
   type Evaluacion,
+  type PendienteEnOtroSillon,
   type ReservaGuardada,
   type ReservaViva,
 } from "./reservas";
@@ -124,4 +126,44 @@ export async function reservasParaSilla(
   } catch {
     return { redirigir: null, otras: [] };
   }
+}
+
+/**
+ * Id de una reserva de este teléfono en `sillaId` que sigue esperando pago
+ * (PENDIENTE en el backend), o null. Con ella la landing le deja volver a
+ * pagar el sillón en vez de verlo "reservado" por él mismo.
+ */
+export async function reservaPendientePropia(sillaId: string): Promise<string | null> {
+  for (const id of sesionesGuardadasDeSilla(leer(), sillaId)) {
+    try {
+      const sesion = await obtenerEstadoSesion(id);
+      if (sesion.estado === "PENDIENTE") return id;
+    } catch {
+      // sesión que ya no existe o error de red: probamos la siguiente
+    }
+  }
+  return null;
+}
+
+/**
+ * Igual que `reservaPendientePropia`, pero en un sillón distinto del
+ * escaneado: pasa cuando al escanear uno ocupado se le ofreció el otro, abrió
+ * Mercado Pago y volvió sin pagar.
+ */
+export async function reservaPendienteEnOtroSillon(
+  sillaId: string,
+): Promise<PendienteEnOtroSillon | null> {
+  for (const r of leer().reverse()) {
+    if (r.tipo !== "sesion" || r.sillaId === sillaId) continue;
+    try {
+      const sesion = await obtenerEstadoSesion(r.id);
+      if (sesion.estado !== "PENDIENTE") continue;
+      const silla = await obtenerEstado(r.sillaId);
+      if (silla.sinEnergia) continue;
+      return { sesionId: r.id, id: silla.id, nombre: silla.nombre, opciones: silla.opciones };
+    } catch {
+      // sesión que ya no existe o error de red: probamos la siguiente
+    }
+  }
+  return null;
 }

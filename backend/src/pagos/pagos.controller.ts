@@ -29,6 +29,7 @@ export class PagosController {
       dto.turnstileToken,
       ipCliente,
       dto.opcion,
+      dto.reemplazarSesionId,
     );
   }
 

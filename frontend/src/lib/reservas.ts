@@ -1,4 +1,9 @@
-import type { EstadoSesionPublico, EstadoTurnoPublico } from "./tipos";
+import type {
+  ColaResumen,
+  EstadoSesionPublico,
+  EstadoTurnoPublico,
+  SillonParaPagar,
+} from "./tipos";
 
 /**
  * Lógica pura (sin storage ni red) de las reservas que recuerda un teléfono.
@@ -172,4 +177,117 @@ export function clasificarParaSilla(
 ): { redirigir: ReservaViva | null; otras: ReservaViva[] } {
   const redirigir = vivas.find((v) => v.conSillon && v.sillaId === sillaId) ?? null;
   return { redirigir, otras: vivas.filter((v) => v !== redirigir) };
+}
+
+/**
+ * Reservas de pago directo que este teléfono guardó para el sillón `sillaId`,
+ * de la más reciente a la más vieja. Sirve para reconocer una reserva propia
+ * que quedó esperando pago (abrió Mercado Pago y volvió sin pagar).
+ */
+export function sesionesGuardadasDeSilla(lista: ReservaGuardada[], sillaId: string): string[] {
+  return lista
+    .filter((r) => r.tipo === "sesion" && r.sillaId === sillaId)
+    .map((r) => r.id)
+    .reverse();
+}
+
+/**
+ * ¿Se le ofrece pagar ESTE sillón? Libre y con luz, o en PAGO_PENDIENTE por
+ * una reserva de este mismo teléfono: su propio intento abandonado no puede
+ * mandarlo a la cola (incidente 20/12). La reserva de otra persona sí cuenta
+ * como ocupado.
+ */
+export function puedePagarSilla(params: {
+  estado: string | undefined;
+  sinEnergia: boolean;
+  reservaPendientePropia: string | null;
+}): boolean {
+  if (params.sinEnergia) return false;
+  if (params.estado === "LIBRE") return true;
+  return params.estado === "PAGO_PENDIENTE" && params.reservaPendientePropia !== null;
+}
+
+/** Otro sillón que este teléfono dejó esperando pago, con su sesión. */
+export type PendienteEnOtroSillon = SillonParaPagar & { sesionId: string };
+
+export type ModoPago =
+  /** Paga el sillón que escaneó. */
+  | { modo: "este"; reemplazar: string | null }
+  /** El que escaneó está ocupado, pero hay otro libre: se lo asigna directo. */
+  | { modo: "otro"; sillon: SillonParaPagar; reemplazar: string | null }
+  /** No hay ninguno para él: paga y espera su turno. */
+  | { modo: "cola" }
+  /** Todavía falta saber si hay otro sillón libre. */
+  | { modo: "cargando" }
+  | { modo: "ninguno" };
+
+/**
+ * Qué se le ofrece a quien escanea un QR:
+ *  - su sillón libre y nadie esperando → lo paga;
+ *  - su sillón ocupado y otro libre → se le asigna el otro, sin cola;
+ *  - ninguno libre, o hay gente esperando → la cola.
+ * El backend vuelve a verificarlo al pagar: esto decide solo la pantalla.
+ */
+export function decidirPago(params: {
+  /** Sillón cuyo QR se escaneó. */
+  sillaId: string;
+  estado: string | undefined;
+  sinEnergia: boolean;
+  reservaPendientePropia: string | null;
+  pendienteEnOtro: PendienteEnOtroSillon | null;
+  cola: ColaResumen | null;
+  /** Ya se intentó leer la cola al menos una vez (haya salido bien o no). */
+  colaConsultada: boolean;
+}): ModoPago {
+  const { estado, reservaPendientePropia, pendienteEnOtro, cola } = params;
+  if (!estado || estado === "FUERA_DE_SERVICIO") return { modo: "ninguno" };
+
+  if (puedePagarSilla(params)) {
+    const esSuya = estado === "PAGO_PENDIENTE";
+    if (esSuya || !cola || cola.enCola === 0) {
+      return { modo: "este", reemplazar: esSuya ? reservaPendientePropia : null };
+    }
+    return { modo: "cola" }; // libre, pero es del primero de la fila
+  }
+  // Su propio pago sin terminar en el otro sillón no puede mandarlo a la cola.
+  if (pendienteEnOtro) {
+    const { sesionId, ...sillon } = pendienteEnOtro;
+    return { modo: "otro", sillon, reemplazar: sesionId };
+  }
+  // Se acaba de liberar el mismo que escaneó y su estado todavía no se refrescó.
+  if (cola?.sillaLibre?.id === params.sillaId) return { modo: "este", reemplazar: null };
+  if (cola?.sillaLibre) return { modo: "otro", sillon: cola.sillaLibre, reemplazar: null };
+  return params.colaConsultada ? { modo: "cola" } : { modo: "cargando" };
+}
+
+/**
+ * Pantalla de vuelta de Mercado Pago de un turno de la cola: una vez que el
+ * pago entró, el cliente tiene que estar en la vista del turno (posición,
+ * sillón asignado y botón de confirmar), no en un "ya estás anotado" que no
+ * cambia cuando le toca (incidente 20/12: se le venció el turno ahí).
+ */
+export function debeIrAVistaDelTurno(estado: string | undefined): boolean {
+  return estado === "EN_COLA" || estado === "ASIGNADO" || estado === "EN_USO";
+}
+
+/**
+ * Título y explicación del vale en la pantalla del turno, según por qué se
+ * emitió. Un turno que se venció sin confirmar no es un corte de luz.
+ */
+export function textoVale(credito: { motivo?: string; duracionMin: number }): {
+  titulo: string;
+  detalle: string;
+} {
+  if (credito.motivo === "turno_no_confirmado") {
+    return {
+      titulo: "No llegaste a confirmar tu sillón",
+      detalle:
+        `El sillón pasó al siguiente, pero no perdés lo que pagaste: te queda un vale ` +
+        `por ${credito.duracionMin} minutos. Al reclamarlo volvés a la fila.`,
+    };
+  }
+  return {
+    titulo: "Se cortó la luz",
+    detalle: `No perdés tu turno. Te queda un vale por ${credito.duracionMin} minutos.`,
+  };
 }

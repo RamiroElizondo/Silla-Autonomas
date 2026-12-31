@@ -52,12 +52,14 @@ export interface EstadoPublico {
 /** ANULADO: el dueño lo revocó desde el panel. */
 export type EstadoCredito = "DISPONIBLE" | "CANJEADO" | "VENCIDO" | "ANULADO";
 
-/** Vale por tiempo pagado que no se pudo prestar (corte de energía). */
+/** Vale por tiempo pagado que no se pudo prestar (corte de energía, turno vencido). */
 export interface CreditoPublico {
   codigo: string;
   duracionMin: number;
   estado: EstadoCredito;
   venceEn: string;
+  /** corte_de_energia | sin_energia_al_pagar | turno_no_confirmado | … */
+  motivo?: string;
 }
 
 /** Respuesta de POST /sillas/:id/checkout */
@@ -234,6 +236,8 @@ export interface CreditoAdmin {
   anuladoEn: string | null;
   motivoAnulacion: string | null;
   sesionOrigen: { id: string; silla: { nombre: string } } | null;
+  /** Turno pagado que se venció sin confirmar y originó el vale. */
+  turnoOrigen?: { id: string; codigo: string | null; silla: { nombre: string } | null } | null;
   turnoGenerado: { id: string; codigo: string | null; estado: EstadoTurno } | null;
 }
 
@@ -300,8 +304,21 @@ export type EstadoTurno =
 /** Respuesta de GET /cola/estado */
 export interface ColaResumen {
   enCola: number;
+  /** Libres y con luz. */
   sillasLibres: number;
   sillasTotal: number;
+  /**
+   * Sillón que se puede pagar directo ahora (libre, con luz y sin fila), con
+   * sus precios. Null si no hay ninguno o si hay gente esperando.
+   */
+  sillaLibre: SillonParaPagar | null;
+}
+
+/** Lo mínimo de un sillón para poder pagarlo desde el QR de otro. */
+export interface SillonParaPagar {
+  id: string;
+  nombre: string;
+  opciones: OpcionMasaje[];
 }
 
 /** Respuesta de POST /cola/checkout */

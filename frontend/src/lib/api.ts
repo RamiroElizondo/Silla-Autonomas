@@ -127,6 +127,8 @@ export function iniciarCheckout(
   sillaId: string,
   turnstileToken?: string | null,
   opcion?: NumeroOpcion,
+  /** Reserva propia de este sillón que quedó esperando pago: se libera y se rehace. */
+  reemplazarSesionId?: string | null,
 ) {
   // Le pasamos al backend el origin público actual (el dominio del túnel,
   // o localhost en dev) para que arme los back_urls de Mercado Pago, y el
@@ -138,6 +140,7 @@ export function iniciarCheckout(
       ...(origin ? { origin } : {}),
       ...(turnstileToken ? { turnstileToken } : {}),
       ...(opcion ? { opcion } : {}),
+      ...(reemplazarSesionId ? { reemplazarSesionId } : {}),
     }),
   });
 }
