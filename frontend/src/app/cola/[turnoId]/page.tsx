@@ -4,6 +4,8 @@ import { use, useEffect, useState } from "react";
 import Link from "next/link";
 import { AvisoCorte } from "@/components/AvisoCorte";
 import { AvisoFaseSilla } from "@/components/AvisoFaseSilla";
+import { AvisoSonidoFin } from "@/components/AvisoSonidoFin";
+import { CartelFinSesion } from "@/components/CartelFinSesion";
 import { SesionEnCurso } from "@/components/SesionEnCurso";
 import { TarjetaCredito } from "@/components/TarjetaCredito";
 import { confirmarTurno, obtenerEstadoSillas } from "@/lib/api";
@@ -11,6 +13,10 @@ import { textoVale } from "@/lib/reservas";
 import { olvidarTurno, recordarTurno, sillaOrigenDeTurno } from "@/lib/sesionActiva";
 import { formatearTimer } from "@/hooks/useEstadoSilla";
 import { useEstadoTurno } from "@/hooks/useEstadoTurno";
+import { useAvisoFinSesion } from "@/hooks/useAvisoFinSesion";
+import { useWakeLock } from "@/hooks/useWakeLock";
+import { desbloquearAudio } from "@/lib/audioAviso";
+import { mantenerPantallaEncendidaTurno } from "@/lib/avisoFin";
 
 function formatearVentana(segundos: number | null): string {
   if (segundos === null) return "--:--";
@@ -27,6 +33,13 @@ export default function EstadoTurno({
   const { turnoId } = use(params);
   const { turno, segundosVentana, segundosSesion, segundosProximaSilla, segundosSalida, error } =
     useEstadoTurno(turnoId, 3000);
+  // Pantalla encendida mientras espera, confirma y usa el sillón; y el mismo
+  // aviso de fin (sonido + vibración + cartel) que el pago directo, a partir
+  // del estado de la sesión que el turno trae en `sesionEstado`.
+  useWakeLock(mantenerPantallaEncendidaTurno(turno?.estado));
+  const { cartelVisible, cerrarCartel } = useAvisoFinSesion(
+    turno ? { id: turno.id, estado: turno.sesionEstado } : null,
+  );
   const [confirmando, setConfirmando] = useState(false);
   const [errorConfirmar, setErrorConfirmar] = useState<string | null>(null);
 
@@ -93,6 +106,9 @@ export default function EstadoTurno({
     turno.fase !== "RETORNO";
 
   async function confirmar() {
+    // Antes de cualquier await, para que Safari lo cuente como gesto (ver
+    // lib/audioAviso.ts): así el sonido de fin ya queda habilitado.
+    desbloquearAudio();
     setConfirmando(true);
     setErrorConfirmar(null);
     try {
@@ -253,8 +269,19 @@ export default function EstadoTurno({
           totalSegundos={turno.duracionMin * 60}
           fase={turno.fase}
           hrefOtroTurno={`${hrefSillon}?nuevo=1`}
+          accion={<AvisoSonidoFin />}
         />
       )}
+
+      {cartelVisible &&
+        turno.estado === "EN_USO" &&
+        (turno.fase === "PAUSA" || turno.fase === "RETORNO") && (
+          <CartelFinSesion
+            fase={turno.fase}
+            segundosSalida={segundosSalida}
+            onCerrar={cerrarCartel}
+          />
+        )}
 
       {(turno.estado === "EN_COLA" ||
         turno.estado === "ASIGNADO" ||

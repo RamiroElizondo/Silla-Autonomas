@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { debeAvisarFin, instantesRepeticion, mantenerPantallaEncendida } from "./avisoFin";
+import {
+  debeAvisarFin,
+  instantesRepeticion,
+  mantenerPantallaEncendida,
+  mantenerPantallaEncendidaTurno,
+} from "./avisoFin";
 
 describe("mantenerPantallaEncendida", () => {
   it("con el sillón encendido (ACTIVA: gracia o masaje) y en la salida: sí", () => {
@@ -19,6 +24,22 @@ describe("mantenerPantallaEncendida", () => {
     }
     expect(mantenerPantallaEncendida(null)).toBe(false);
     expect(mantenerPantallaEncendida(undefined)).toBe(false);
+  });
+});
+
+describe("mantenerPantallaEncendidaTurno", () => {
+  it("esperando en la cola, con el sillón asignado y usándolo: sí", () => {
+    for (const estado of ["EN_COLA", "ASIGNADO", "EN_USO"] as const) {
+      expect(mantenerPantallaEncendidaTurno(estado)).toBe(true);
+    }
+  });
+
+  it("pagándose, terminado o cancelado: no", () => {
+    for (const estado of ["ESPERANDO_PAGO", "COMPLETADA", "CANCELADA"] as const) {
+      expect(mantenerPantallaEncendidaTurno(estado)).toBe(false);
+    }
+    expect(mantenerPantallaEncendidaTurno(null)).toBe(false);
+    expect(mantenerPantallaEncendidaTurno(undefined)).toBe(false);
   });
 });
 

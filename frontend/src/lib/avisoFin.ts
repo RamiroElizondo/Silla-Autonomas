@@ -4,7 +4,7 @@
  * `polling.ts`. La usan `useWakeLock` y `useAvisoFinSesion` desde la página
  * de la sesión (`/silla/[id]/exito`).
  */
-import type { EstadoSesion } from "./tipos";
+import type { EstadoSesion, EstadoTurno } from "./tipos";
 
 /**
  * Mientras el sillón está encendido para este cliente (gracia esperando
@@ -16,6 +16,18 @@ import type { EstadoSesion } from "./tipos";
  */
 export function mantenerPantallaEncendida(estado: EstadoSesion | null | undefined): boolean {
   return estado === "ACTIVA" || estado === "SALIDA";
+}
+
+/**
+ * Lo mismo para quien vino por la cola (/cola/[turnoId]): además de mientras
+ * usa el sillón, la pantalla se mantiene encendida mientras espera su turno
+ * (EN_COLA) y mientras tiene que confirmar (ASIGNADO). Ahí la página le dice
+ * "dejá esta pantalla abierta, te avisamos acá": si el teléfono se bloquea,
+ * el sondeo se pausa y no se entera de que le tocó. Con el turno pagándose,
+ * terminado o cancelado, se suelta.
+ */
+export function mantenerPantallaEncendidaTurno(estado: EstadoTurno | null | undefined): boolean {
+  return estado === "EN_COLA" || estado === "ASIGNADO" || estado === "EN_USO";
 }
 
 /**

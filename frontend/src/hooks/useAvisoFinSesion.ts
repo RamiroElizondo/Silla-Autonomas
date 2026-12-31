@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { audioDesbloqueado, reproducirAvisoFin, suscribirAudio } from "@/lib/audioAviso";
 import { debeAvisarFin, PATRON_VIBRACION_FIN } from "@/lib/avisoFin";
-import type { EstadoSesion, EstadoSesionPublico } from "@/lib/tipos";
+import type { EstadoSesion } from "@/lib/tipos";
 
 /**
  * Avisa al cliente que terminó su masaje: al pasar la sesión a SALIDA (una
@@ -13,8 +13,14 @@ import type { EstadoSesion, EstadoSesionPublico } from "@/lib/tipos";
  *
  * El sonido solo sale si antes hubo un toque que desbloqueó el audio (ver
  * lib/audioAviso.ts); la vibración y el cartel no dependen de eso.
+ *
+ * Recibe solo id + estado para servir a las dos vistas: la sesión del pago
+ * directo (/silla/[id]/exito) y el turno de la cola (/cola/[turnoId]), que
+ * pasa su `sesionEstado`.
  */
-export function useAvisoFinSesion(sesion: EstadoSesionPublico | null) {
+export function useAvisoFinSesion(
+  sesion: { id: string; estado: EstadoSesion | null } | null,
+) {
   const [cartelVisible, setCartelVisible] = useState(false);
   const anteriorRef = useRef<{ id: string; estado: EstadoSesion } | null>(null);
   const avisadasRef = useRef(new Set<string>());
